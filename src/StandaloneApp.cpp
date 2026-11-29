@@ -412,7 +412,7 @@ namespace
             juce::AudioProcessor::setTypeOfNextNewPlugin (juce::AudioProcessor::wrapperType_Undefined);
             host = std::make_unique<Host> (*processor);
             const auto title = juce::String (juce::CharPointer_UTF8 ("電鰻發電機  ")) + JucePlugin_Name + " v" + JucePlugin_VersionString;
-            window = std::make_unique<MainWindow> (title, processor->createEditorIfNeeded());
+            window = std::make_unique<MainWindow> (title, processor->createEditorAndMakeActive());
         }
         void shutdown() override
         {

@@ -128,7 +128,7 @@ cmake --build build --config Release
 - Windows 需要 WebView2 SDK（NuGet：`Microsoft.Web.WebView2`），請參考 `.github/workflows/build.yml`。
 - ASIO 支援（選用）：下載 Steinberg ASIO SDK，加上 `-DASIO_SDK_DIR=<路徑>`。
 
-每次推到 `main` 都會由 GitHub Actions 自動編譯；推 `v*` 標籤會自動發佈到 Releases。
+每次推到 `main` 都會由 GitHub Actions 自動編譯；`CMakeLists.txt` 裡的版本號第一次出現在 main 時會自動發佈到 Releases。
 
 ## 授權
 

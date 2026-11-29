@@ -1,0 +1,126 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: WebView2 SDK (NuGet)
+        shell: pwsh
+        run: |
+          $dir = "$env:USERPROFILE\AppData\Local\PackageManagement\NuGet\Packages"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          nuget install Microsoft.Web.WebView2 -OutputDirectory $dir -NonInteractive
+          Get-ChildItem $dir
+
+      - name: ASIO SDK (GPLv3)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Invoke-WebRequest -Uri "https://www.steinberg.net/asiosdk" -OutFile asiosdk.zip -MaximumRedirection 10
+          Expand-Archive asiosdk.zip -DestinationPath asiosdk_raw
+          $common = Get-ChildItem -Recurse -Directory asiosdk_raw -Filter common | Select-Object -First 1
+          "ASIO_SDK_DIR=$($common.Parent.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Configure
+        shell: pwsh
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DASIO_SDK_DIR="$env:ASIO_SDK_DIR"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "dist\DamnMan-Generator-Windows"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $art = "build\DamnMan_artefacts\Release"
+          Copy-Item "$art\Standalone\DamnMan Generator.exe" $out
+          Copy-Item -Recurse "$art\VST3\DamnMan Generator.vst3" $out
+          Copy-Item packaging\windows\Install-Windows.bat $out
+          Copy-Item README.md $out
+          Copy-Item LICENSE $out
+          Compress-Archive -Path "$out\*" -DestinationPath dist\DamnMan-Generator-Windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DamnMan-Generator-Windows
+          path: dist/DamnMan-Generator-Windows.zip
+
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -G Xcode -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build
+        run: cmake --build build --config Release -- -quiet
+
+      - name: Sign (ad-hoc) and package
+        run: |
+          set -e
+          art="build/DamnMan_artefacts/Release"
+          out="dist/DamnMan-Generator-macOS"
+          mkdir -p "$out"
+          cp -R "$art/Standalone/DamnMan Generator.app" "$out/"
+          cp -R "$art/AU/DamnMan Generator.component" "$out/"
+          cp -R "$art/VST3/DamnMan Generator.vst3" "$out/"
+          for b in "$out"/*.app "$out"/*.component "$out"/*.vst3; do codesign --force --deep -s - "$b"; done
+          cp packaging/mac/Install-Mac.command "$out/" && chmod +x "$out/Install-Mac.command"
+          cp README.md LICENSE "$out/"
+          cd dist && ditto -c -k --sequesterRsrc --keepParent DamnMan-Generator-macOS DamnMan-Generator-macOS.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DamnMan-Generator-macOS
+          path: dist/DamnMan-Generator-macOS.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip
+          name: DamnMan Generator ${{ github.ref_name }}
+          body: |
+            **電鰻發電機 DamnMan Generator ${{ github.ref_name }}**
+
+            - Windows：下載 `DamnMan-Generator-Windows.zip`，解壓後雙擊 `Install-Windows.bat`
+            - macOS：下載 `DamnMan-Generator-macOS.zip`，解壓後對 `Install-Mac.command` 按右鍵 →「打開」
+
+            使用說明（含 Discord 設定）請看 README。
+            Licensed under AGPL-3.0.
+
+  license:
+    # replaces the placeholder LICENSE with the official AGPL-3.0 text (runs once)
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch AGPL-3.0 text
+        run: |
+          if grep -q "GNU AFFERO GENERAL PUBLIC LICENSE" LICENSE && [ $(wc -l < LICENSE) -gt 600 ]; then echo "already full text"; exit 0; fi
+          curl -fsSL https://www.gnu.org/licenses/agpl-3.0.txt -o LICENSE
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add LICENSE
+          git commit -m "Add full AGPL-3.0 license text [skip ci]" && git push || true

@@ -16,8 +16,9 @@
   .imp { font-family: Impact, "Arial Black", "Microsoft JhengHei", sans-serif; }
   .mono { font-family: Consolas, "Courier New", monospace; }
   #menu { position: absolute; display: none; min-width: 20%; max-width: 32%; background: #f2e6b8; color: #120e08; border: 3px solid #07090a; border-radius: 3px;
-    box-shadow: 6px 8px 0 rgba(0,0,0,.75); font-size: 13px; z-index: 5; overflow: hidden; }
-  #menu .hd { background: #07090a; color: #ffd23d; font-weight: 900; padding: 5px 10px; font-size: 12px; letter-spacing: .08em; }
+    box-shadow: 6px 8px 0 rgba(0,0,0,.75); font-size: 13px; z-index: 5; overflow-x: hidden; overflow-y: auto; max-height: 74%; overscroll-behavior: contain; }
+  #menu .hd { position: sticky; top: 0; z-index: 1; background: #07090a; color: #ffd23d; font-weight: 900; padding: 5px 10px; font-size: 12px; letter-spacing: .08em; }
+  #menu .grp { padding: 4px 10px; background: #d9c98f; color: #4a3a18; font-size: 11px; font-weight: 900; letter-spacing: .06em; border-top: 2px solid #07090a; }
   #menu .it { padding: 7px 10px; border-top: 1px solid rgba(0,0,0,.18); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #menu .it:hover { background: #ffd23d; }
   #menu .it.sel::before { content: "● "; color: #2f7a55; }
@@ -517,15 +518,26 @@ registerProcessor('pc-proc', PCProc);
     const title = { inDev: '選擇麥克風', monDev: '選擇監聽耳機', dcDev: '送去 Discord（選 ' + CABLE_IN + '）' }[kind];
     menu.innerHTML = `<div class="hd">${title}</div>`;
     const items = kind === 'inDev' ? list : [{ deviceId: 'none', label: '（不輸出）' }].concat(list);
+    // group by driver (ASIO / Windows Audio / CoreAudio) so long lists stay readable
+    const GROUP = (id) => { const t = NATIVE ? String(id).split('|')[0] : ''; return t === 'ASIO' ? 'ASIO（錄音介面專用，延遲最低）' : /Windows Audio/.test(t) ? 'Windows 音訊' : ''; };
+    let lastGroup = null, selEl = null;
     for (const d of items) {
+      const grp = d.deviceId === 'none' ? lastGroup : GROUP(d.deviceId);
+      if (grp && grp !== lastGroup) { const h = document.createElement('div'); h.className = 'grp'; h.textContent = grp; menu.appendChild(h); }
+      lastGroup = grp;
       const it = document.createElement('div'); it.className = 'it' + (S[kind] === d.deviceId ? ' sel' : ''); it.textContent = cleanLabel(d.label) || d.deviceId;
+      it.title = it.textContent;
       it.onclick = (ev) => { ev.stopPropagation(); closeMenu(); chooseDevice(kind, d.deviceId); };
+      if (S[kind] === d.deviceId) selEl = it;
       menu.appendChild(it);
     }
     if (!items.length) menu.innerHTML += '<div class="it">（找不到裝置）</div>';
     menu.style.display = 'block'; menu.style.left = 'auto'; menu.style.right = (100 - 2490 / W * 100) + '%';
     menu.style.top = 'auto'; menu.style.bottom = (100 - yBottom / H * 100) + '%';
+    menu.scrollTop = 0;
+    if (selEl) selEl.scrollIntoView({ block: 'nearest' });
   }
+  menu.addEventListener('click', (e) => e.stopPropagation());   // clicking a group header or scrollbar keeps the menu open
   $('jackMic').addEventListener('click', (e) => { e.stopPropagation(); openMenu('inDev', 1150); });
   $('jackMon').addEventListener('click', (e) => { e.stopPropagation(); openMenu('monDev', 1150); });
   $('jackDc').addEventListener('click', (e) => { e.stopPropagation(); openMenu('dcDev', 1150); });

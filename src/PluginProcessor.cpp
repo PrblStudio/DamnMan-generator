@@ -64,6 +64,7 @@ void DamnManProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     juce::ScopedNoDenormals noDenormals;
     const int n = buffer.getNumSamples();
     const int nIn = getTotalNumInputChannels(), nOut = getTotalNumOutputChannels();
+    blocksProcessed.fetch_add (1, std::memory_order_relaxed);
     if ((int) mono.size() < n) return;   // never allocate on the audio thread
     syncParams();
 
@@ -80,6 +81,8 @@ void DamnManProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
             for (int i = 0; i < n; ++i) mono[(size_t) i] += src[i] * scale;
         }
     }
+    // a driver reset can deliver garbage (NaN / inf); one bad sample would jam the tuner's filters for good
+    for (int i = 0; i < n; ++i) if (! std::isfinite (mono[(size_t) i])) mono[(size_t) i] = 0.0f;
     float pk = 0;
     for (int i = 0; i < n; ++i) pk = std::max (pk, std::abs (mono[(size_t) i]));
     peak = std::max (peak.load(), pk);

@@ -1,7 +1,7 @@
 # DamnMan Generator — 電鰻發電機
 # SPDX-License-Identifier: AGPL-3.0-only
 cmake_minimum_required(VERSION 3.22)
-project(DamnManGenerator VERSION 1.1.0 LANGUAGES C CXX)
+project(DamnManGenerator VERSION 1.1.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,7 +15,7 @@ endif()
 include(FetchContent)
 FetchContent_Declare(JUCE
   GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-  GIT_TAG        master
+  GIT_TAG        9.0.6          # pinned: the same JUCE that built v1.1.0, so builds don't change by surprise
   GIT_SHALLOW    ON)
 FetchContent_MakeAvailable(JUCE)
 

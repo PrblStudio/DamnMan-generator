@@ -10,6 +10,11 @@ on:
 permissions:
   contents: write
 
+# a newer push to the same branch cancels the older build (never cancels a release half-way on main)
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   windows:
     runs-on: windows-2022
@@ -103,6 +108,24 @@ jobs:
           ver=$(grep -oP 'project\(DamnManGenerator VERSION \K[0-9.]+' CMakeLists.txt)
           echo "tag=v$ver" >> "$GITHUB_OUTPUT"
           if gh release view "v$ver" >/dev/null 2>&1; then echo "exists=1" >> "$GITHUB_OUTPUT"; else echo "exists=0" >> "$GITHUB_OUTPUT"; fi
+      - name: Release notes (from CHANGELOG.md)
+        if: steps.v.outputs.exists == '0'
+        run: |
+          tag="${{ steps.v.outputs.tag }}"
+          # the "## vX.Y.Z" section of CHANGELOG.md, if there is one
+          [ -f CHANGELOG.md ] && awk -v h="## $tag" '$0==h{f=1;next} /^## /{f=0} f' CHANGELOG.md > notes.md || true
+          {
+            echo "**電鰻發電機 DamnMan Generator $tag**"
+            echo
+            if [ -s notes.md ]; then cat notes.md; echo; fi
+            echo "### 下載"
+            echo '- Windows：下載 `DamnMan-Generator-Windows.zip`，解壓後雙擊 `Install-Windows.bat`'
+            echo '- macOS：下載 `DamnMan-Generator-macOS.zip`，解壓後對 `Install-Mac.command` 按右鍵 →「打開」'
+            echo
+            echo "使用說明（含 Discord 設定）請看 README。"
+            echo "Licensed under AGPL-3.0."
+          } > body.md
+          cat body.md
       - uses: actions/download-artifact@v4
         if: steps.v.outputs.exists == '0'
         with:
@@ -116,14 +139,7 @@ jobs:
           make_latest: true
           files: dist/*.zip
           name: DamnMan Generator ${{ steps.v.outputs.tag }}
-          body: |
-            **電鰻發電機 DamnMan Generator ${{ steps.v.outputs.tag }}**
-
-            - Windows：下載 `DamnMan-Generator-Windows.zip`，解壓後雙擊 `Install-Windows.bat`
-            - macOS：下載 `DamnMan-Generator-macOS.zip`，解壓後對 `Install-Mac.command` 按右鍵 →「打開」
-
-            使用說明（含 Discord 設定）請看 README。
-            Licensed under AGPL-3.0.
+          body_path: body.md
 
   license:
     # replaces the placeholder LICENSE with the official AGPL-3.0 text (runs once)

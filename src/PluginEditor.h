@@ -27,6 +27,7 @@ private:
     DamnManProcessor& proc;
     juce::WebBrowserComponent browser;
     bool ready = false;
+    int lastRev = 0;
     float lastKey = -1, lastScale = -1, lastSpeed = -1, lastEnabled = -1, lastGain = -999, lastVol = -1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DamnManEditor)

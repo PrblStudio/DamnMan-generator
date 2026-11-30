@@ -738,10 +738,11 @@ registerProcessor('pc-proc', PCProc);
     return pts;
   }
   function addBolt(x1, y1, x2, y2, life, w) {
+    if (animMode === 'off') return;
     const pts = boltPts(x1, y1, x2, y2); bolts.push({ pts, t: 0, life, w });
     if (Math.random() < 0.4) { const i = 8 + (Math.random() * (pts.length - 16) | 0), [bx, by] = pts[i], a = rnd(0, 6.28), l = rnd(60, 180); bolts.push({ pts: boltPts(bx, by, bx + Math.cos(a) * l, by + Math.sin(a) * l), t: 0, life: life * 0.8, w: w * 0.6 }); }
   }
-  function sparks(x, y, n) { for (let i = 0; i < n && parts.length < 500; i++) { const a = rnd(0, 6.28), s = rnd(4, 16); parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 4, t: 0, life: rnd(250, 700) }); } flashes.push({ x, y, t: 0, life: 150 }); }
+  function sparks(x, y, n) { if (animMode === 'off') return; for (let i = 0; i < n && parts.length < 500; i++) { const a = rnd(0, 6.28), s = rnd(4, 16); parts.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 4, t: 0, life: rnd(250, 700) }); } flashes.push({ x, y, t: 0, life: 150 }); }
   function smokePuff(big) { if (animMode !== 'full') return; smoke.push({ x: CHIMNEY[0] + rnd(-15, 15), y: CHIMNEY[1], vx: rnd(0.6, 2), vy: -rnd(1.2, 2.6), r: rnd(30, 55) * (big ? 1.4 : 1), t: 0, life: rnd(2000, 3400), rot: rnd(0, 6.28) }); }
   function smokeBurst(n) { for (let i = 0; i < n; i++) smokePuff(true); }
 
@@ -820,13 +821,13 @@ registerProcessor('pc-proc', PCProc);
   function zap(n) { for (let i = 0; i < n; i++) tankBolt(true); }
   let lastVoicedAt = 0, cabFlash = 0, act = 0, lastTarget = null, last = performance.now(), flick = 0, gearA = 0, chase = 0;
 
-  let lastDraw = -1e9;
+  let lastDraw = -1e9, lastWaterKey = '';
   function frame(now) {
     requestAnimationFrame(frame);
     const gap = animMode === 'full' ? 0 : animMode === 'lite' ? 31 : 95;
     if (now - lastDraw < gap) return; lastDraw = now;
     const still = animMode === 'off', lite = animMode === 'lite', tnow = still ? 0 : now;
-    if (still) { bolts.length = 0; parts.length = 0; flashes.length = 0; smoke.length = 0; }
+    if (still) { bolts.length = 0; parts.length = 0; flashes.length = 0; smoke.length = 0; cabFlash = 0; act = 0; }
     const dt = Math.min(50, now - last); last = now; const sec = dt / 1000;
     const on = running && S.enabled;
     const p = Math.pow(1 - S.retune / 200, 1.3);
@@ -853,7 +854,7 @@ registerProcessor('pc-proc', PCProc);
       if (Math.random() < (0.8 + 6 * p * p + 3 * act) * sec) smokePuff(p > 0.8);
     } else if (Math.random() < 0.3 * sec) smokePuff(false);
     const sp = !running ? 0.2 : !S.enabled ? 0.35 : 0.55 + 1.2 * p + 0.9 * act;
-    for (const e of eels) { stepEel(e, still ? 0 : sp, dt); e.mouth += ((on && (act > 0.3 || Math.random() < 0.01) ? 1 : 0.15) - e.mouth) * 0.08; }
+    for (const e of eels) { stepEel(e, still ? 0 : sp, dt); if (still) continue; e.mouth += ((on && (act > 0.3 || Math.random() < 0.01) ? 1 : 0.15) - e.mouth) * 0.08; }
     for (const b of bubbles) { if (still) break; b.y -= b.v * (0.6 + (on ? p * 1.5 : 0)) * dt / 16; b.x += Math.sin(tnow / 600 + b.r * 7) * 0.3; if (b.y < 450) { b.y = 905; b.x = rnd(760, 1680); } }
 
     const k = fx.width / W; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, fx.width, fx.height); g.setTransform(k, 0, 0, k, 0, 0);
@@ -861,6 +862,10 @@ registerProcessor('pc-proc', PCProc);
     const glow = on ? Math.max(0, 0.3 + 0.55 * p + 0.3 * act + flick * 0.25 * (0.3 + p)) : running ? 0.12 : 0.06;
 
     // ---- water (drawn offscreen, feathered by mask, then composited) ----
+    // With animation off the water layer is static, so draw it once and reuse it (this is the expensive part).
+    const waterKey = still ? `${on}|${running}|${Math.round(glow * 100)}|${off.width}x${off.height}` : '';
+    const redrawWater = !still || waterKey !== lastWaterKey; lastWaterKey = waterKey;
+    if (redrawWater) {
     g = oc; g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, off.width, off.height); g.setTransform(k, 0, 0, k, 0, 0);
     g.save();
     const wg = g.createRadialGradient(1230, 650, 40, 1230, 680, 700);
@@ -895,6 +900,7 @@ registerProcessor('pc-proc', PCProc);
     if (!on) { g.fillStyle = `rgba(0,10,8,${running ? 0.35 : 0.5})`; g.fillRect(700, 330, 1020, 600); }
     g.restore();
     g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'destination-in'; g.drawImage(maskC, 0, 0); g.globalCompositeOperation = 'source-over';
+    }
     g = mainG; g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 0.94; g.drawImage(off, 0, 0); g.globalAlpha = 1; g.setTransform(k, 0, 0, k, 0, 0);
 
     // vertical tank pulse + overall green spill

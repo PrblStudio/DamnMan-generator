@@ -176,6 +176,7 @@ void DamnManEditor::timerCallback()
         mode = st.getProperty ("mode", "").toString();
         buffer = (int) st.getProperty ("buffer", 0);
         err = st.getProperty ("err", "").toString();
+        if (h->revision() != lastRev) { lastRev = h->revision(); sendDevices(); }   // devices were reopened: refresh the jack labels
     }
     else latencyMs = proc.getLatencySamples() * 1000.0 / rate;
 

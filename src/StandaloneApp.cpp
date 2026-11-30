@@ -34,6 +34,7 @@ namespace
     public:
         MonoFifo fifo { 96000 };
         std::atomic<double> srcRate { 48000.0 };
+        std::atomic<uint32_t> calls { 0 };      // watchdog heartbeat
 
         void audioDeviceAboutToStart (juce::AudioIODevice* d) override
         {
@@ -45,6 +46,7 @@ namespace
         void audioDeviceIOCallbackWithContext (const float* const*, int, float* const* out, int numOut, int n,
                                                const juce::AudioIODeviceCallbackContext&) override
         {
+            calls.fetch_add (1, std::memory_order_relaxed);
             // gather what the main device produced since last time
             int got = fifo.pop (tmp.data(), std::min ((int) tmp.size(), (int) acc.size() - accLen));
             std::copy (tmp.begin(), tmp.begin() + got, acc.begin() + accLen); accLen += got;
@@ -120,12 +122,13 @@ namespace
         }
         void chooseDevice (const juce::String& kind, const juce::String& id) override
         {
+            resetWatchdog();
             if (kind == "inDev") { inId = id; if (! idIn (monId, monitors())) monId = "none"; applyMain(); }
             else if (kind == "monDev") { monId = id; proc.feedbackMuted = false; applyMain(); }
             else if (kind == "dcDev") { dcId = id; openDiscord(); }
             saveState();
         }
-        void setBufferSize (int samples) override { bufferSize = samples; applyMain(); saveState(); }
+        void setBufferSize (int samples) override { resetWatchdog(); bufferSize = samples; applyMain(); saveState(); }
         void refresh() override
         {
             for (auto* t : dm.getAvailableDeviceTypes()) t->scanForDevices();
@@ -148,9 +151,12 @@ namespace
                 lat = (inL > 0 || outL > 0) ? (inL + outL) * 1000.0 / sr : d->getCurrentBufferSizeSamples() * 2000.0 / sr;
             }
             put (o, "latencyMs", lat);
-            put (o, "err", lastError);
+            put (o, "err", reconnecting ? juce::String (juce::CharPointer_UTF8 ("音訊裝置中斷了，正在自動重新連線…（USB 省電、拔插或驅動重置都可能造成）"))
+                                              + (lastError.isNotEmpty() ? "  " + lastError : juce::String())
+                                        : lastError);
             return o;
         }
+        int revision() override { return rev; }
         void saveState() override
         {
             juce::MemoryBlock mb; proc.getStateInformation (mb);
@@ -171,6 +177,63 @@ namespace
         DiscordSink sink;
         std::unique_ptr<juce::AudioIODevice> dcDevice;
         bool f9Down = false;
+
+        // ---- watchdog: reopen the devices when audio stops (USB power saving, driver reset, unplug/replug) ----
+        static constexpr double kStallMs = 2000.0, kFirstRetryMs = 2000.0, kMaxRetryMs = 15000.0;
+        uint32_t lastBlocks = 0, lastSinkCalls = 0;
+        double lastTick = 0, mainAliveAt = 0, sinkAliveAt = 0, nextMainTry = 0, nextSinkTry = 0;
+        double mainRetryMs = kFirstRetryMs, sinkRetryMs = kFirstRetryMs;
+        bool reconnecting = false;
+        int rev = 0;
+
+        void resetWatchdog()
+        {
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            mainAliveAt = sinkAliveAt = lastTick = now;
+            nextMainTry = nextSinkTry = 0;
+            mainRetryMs = sinkRetryMs = kFirstRetryMs;
+        }
+
+        void watchdog()
+        {
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            // After sleep / a frozen UI the timer itself was paused: give the devices a fresh grace period.
+            if (lastTick == 0 || now - lastTick > 1000.0) { lastTick = now; mainAliveAt = sinkAliveAt = now; return; }
+            lastTick = now;
+
+            // --- main device (mic + headphones) ---
+            const auto blocks = proc.blocksProcessed.load (std::memory_order_relaxed);
+            if (blocks != lastBlocks)
+            {
+                lastBlocks = blocks; mainAliveAt = now; mainRetryMs = kFirstRetryMs;
+                if (reconnecting) { reconnecting = false; ++rev; }
+            }
+            else if (inId.isNotEmpty() && now - mainAliveAt > kStallMs && now >= nextMainTry)
+            {
+                if (! reconnecting) { reconnecting = true; ++rev; }
+                // close first: reopening with an identical setup would otherwise be skipped by JUCE
+                closeDiscord();
+                dm.closeAudioDevice();
+                for (auto* t : dm.getAvailableDeviceTypes()) t->scanForDevices();
+                applyMain();                                    // also reopens the Discord output
+                nextMainTry = now + mainRetryMs;
+                mainRetryMs = std::min (mainRetryMs * 2.0, kMaxRetryMs);
+                sinkAliveAt = now;
+                return;
+            }
+
+            // --- Discord output (virtual cable) ---
+            const bool wantSink = dcId.isNotEmpty() && dcId != "none";
+            const auto calls = sink.calls.load (std::memory_order_relaxed);
+            if (! wantSink || calls != lastSinkCalls) { lastSinkCalls = calls; sinkAliveAt = now; sinkRetryMs = kFirstRetryMs; }
+            else if (! reconnecting && now - sinkAliveAt > kStallMs && now >= nextSinkTry)
+            {
+                openDiscord();
+                nextSinkTry = now + sinkRetryMs;
+                sinkRetryMs = std::min (sinkRetryMs * 2.0, kMaxRetryMs);
+                ++rev;
+            }
+        }
 
         static juce::var list (const std::vector<Item>& items)
         {
@@ -372,6 +435,7 @@ namespace
                 }
             f9Down = down;
            #endif
+            watchdog();
             // the main device may have restarted at a new rate
             if (proc.discordFifo.load() != nullptr && std::abs (sink.srcRate.load() - currentRate()) > 0.5 && currentRate() > 0) openDiscord();
         }

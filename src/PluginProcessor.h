@@ -78,6 +78,9 @@ public:
     // standalone only: secondary output for Discord / VB-Cable / BlackHole
     std::atomic<MonoFifo*> discordFifo { nullptr };
 
+    // standalone watchdog: counts audio blocks so the app can tell when the sound card stopped calling us
+    std::atomic<uint32_t> blocksProcessed { 0 };
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
 private:

@@ -14,6 +14,7 @@ struct StandaloneHost
     virtual void refresh() = 0;                                                // rescan (e.g. VB-Cable just enabled)
     virtual juce::var status() = 0;                                            // mode, buffer, latencyMs, err
     virtual void saveState() = 0;
+    virtual int revision() = 0;                                                // bumps when devices were reopened by the watchdog
 
     static StandaloneHost* instance;
 };

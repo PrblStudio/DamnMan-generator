@@ -110,6 +110,18 @@
 
 偵測到嘯叫（回授）時會自動關閉耳機監聽，確認耳機沒選到喇叭後，轉一下「耳機音量」就會恢復。
 
+### 開很久之後沒聲音？
+
+獨立程式會自己盯著音訊：麥克風／耳機或 DISCORD 輸出停超過約 2 秒，就會自動重新連線，這時紅色警示燈會閃、說明會寫「正在自動重新連線」。通常幾秒內就會恢復。
+
+如果常常發生，多半是 Windows 讓 USB 錄音介面省電休眠，可以把它關掉：
+
+1. 開始 → 搜尋「**編輯電源計劃**」→「**變更進階電源設定**」
+2. 展開「**USB 設定**」→「**USB 選擇性暫停設定**」→ 改成「**已停用**」
+3. 另外到「裝置管理員」→「通用序列匯流排控制器」→ 每個「USB Root Hub」按右鍵「內容」→「電源管理」→ 取消勾選「**允許電腦關閉這個裝置以節省電源**」
+
+Mac 請到「系統設定 → 電池（或能源）」關掉「可行時讓硬碟進入睡眠」，並避免電腦自動睡眠。
+
 **設定檔位置**（刪掉即可重置）
 - Windows：`%APPDATA%\DamnMan Generator`
 - macOS：`~/Library/Application Support/DamnMan Generator`
@@ -129,6 +141,12 @@ cmake --build build --config Release
 - ASIO 支援（選用）：下載 Steinberg ASIO SDK，加上 `-DASIO_SDK_DIR=<路徑>`。
 
 每次推到 `main` 都會由 GitHub Actions 自動編譯；`CMakeLists.txt` 裡的版本號第一次出現在 main 時會自動發佈到 Releases。
+
+**發新版只要兩步：**
+1. 改 `CMakeLists.txt` 第 4 行的版本號（例如 `VERSION 1.1.1`）
+2. 在 `CHANGELOG.md` 最上面加一段 `## v1.1.1`，寫這版改了什麼（會自動變成 Releases 頁的說明；沒寫也能發佈）
+
+合併到 `main` 後約 20 分鐘，Releases 就會出現新版的 Windows 和 macOS 安裝包。
 
 ## 授權
 

@@ -11,7 +11,7 @@ public:
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
-    void reset() override { engine.reset(); }
+    void reset() override { engine.clearNotes(); engine.reset(); noteBits[0] = noteBits[1] = 0; }
     bool isBusesLayoutSupported (const BusesLayout&) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using juce::AudioProcessor::processBlock;
@@ -20,7 +20,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
     const juce::String getName() const override { return JucePlugin_Name; }
-    bool acceptsMidi() const override { return false; }
+    bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 3.5; }
     int getNumPrograms() override { return 1; }
@@ -35,10 +35,12 @@ public:
     ChoirParams currentParams() const;      // also used to draw the singers
 
     juce::AudioProcessorValueTreeState apvts;
+    std::atomic<uint64_t> noteBits[2] {};       // MIDI notes held right now, for the display
     std::atomic<float> level { 0.0f };          // output peak for the picture
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
+    void handleMidi (const juce::MidiMessage&);
     ChoirEngine engine;
     juce::AudioBuffer<float> work;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> outGain;

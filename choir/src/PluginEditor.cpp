@@ -31,6 +31,9 @@ namespace
             { 1, "幫喊",     "4 人，緊跟主唱，適合饒舌疊字",   shout (4, 35, 20, 50, 90, 12, -3) },
             { 1, "兄弟團",   "10 人，粗一點、鬆一點",         shout (10, 60, 40, 75, 95, 30, -9) },
             { 1, "全場大喊", "28 人，不整齊的觀眾",           shout (28, 45, 90, 100, 100, 65, -24) },
+            { 3, "每音 1 人", "最多跟著 5 個音，每個音 1 人", harmony (1, 1, 1, 1, 1, -5) },
+            { 3, "每音 2 人", "最多跟著 5 個音，每個音 2 人", harmony (2, 2, 2, 2, 2, -6) },
+            { 3, "每音 5 人", "最多跟著 5 個音，每個音 5 人", harmony (5, 5, 5, 5, 5, -6) },
             { 2, "上三度",   "主唱上面加一個三度",           harmony (0, 0, 2, 0, 0, -6) },
             { 2, "上下三度", "主唱上下各一個三度",           harmony (0, 0, 2, 2, 0, -7) },
             { 2, "厚和聲",   "三度、五度和低八度一起疊",       harmony (0, 2, 3, 3, 2, -9) },
@@ -179,7 +182,7 @@ void SardineEditor::Content::paint (juce::Graphics& g)
     for (int i = 0; i < ChoirEngine::kParts; ++i)
     {
         g.setColour (kDeep.withAlpha (0.45f)); g.fillRoundedRectangle (24.0f + 104 * (float) i, 312, 98, 312, 8);
-        g.setColour (kPartColours[i]); g.setFont (SardineLook::font (16, true)); g.drawText (zh (kPartNames[i]), 24 + 104 * i, 318, 98, 24, juce::Justification::centred);
+        g.setColour (kPartColours[i]); g.setFont (SardineLook::font (16, true)); g.drawText (midi ? zh ("聲部 ") + juce::String (i + 1) : zh (kPartNames[i]), 24 + 104 * i, 318, 98, 24, juce::Justification::centred);
     }
 }
 
@@ -221,21 +224,26 @@ SardineEditor::SardineEditor (SardineProcessor& p) : AudioProcessorEditor (p), p
                                      { "高低都加", "高低八度各三分之一，像男女混聲" } });
     for (int i = 0; i < 4; ++i) octaves.buttons[i]->setBounds (626 + (i % 2) * 137, 476 + (i / 2) * 46, 131, 38);
     addChoice (scales, "scale", { { "大調", "用大調音階找和聲" }, { "小調", "用自然小調音階找和聲" } });
-    for (int i = 0; i < 2; ++i) scales.buttons[i]->setBounds (744 + i * 78, 316, 74, 34);
+    for (int i = 0; i < 2; ++i) scales.buttons[i]->setBounds (786 + i * 56, 316, 52, 34);
+    addChoice (sources, "source", { { "照調性", "照歌曲的調自動配和聲" }, { "MIDI", "聲部唱 MIDI 軌送來的和弦。在 Ableton 把 MIDI 軌的「MIDI To」指到這一軌，再選 Sardine Choir" } },
+               [this] (int v) { content.source = v; showMode(); });
+    for (int i = 0; i < 2; ++i) sources.buttons[i]->setBounds (556 + i * 68, 316, 64, 34);
+    chord.setFont (SardineLook::font (14)); content.addChildComponent (chord); chord.setBounds (696, 316, 200, 34);
 
-    key.addItemList ({ "C", "C# / Db", "D", "D# / Eb", "E", "F", "F# / Gb", "G", "G# / Ab", "A", "A# / Bb", "B" }, 1);
+    key.addItemList ({ "C", "C#/Db", "D", "D#/Eb", "E", "F", "F#/Gb", "G", "G#/Ab", "A", "A#/Bb", "B" }, 1);
     key.setTooltip (zh ("這首歌是什麼調。選錯調，和聲會不合"));
     keyLink = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "key", key);
-    content.addChildComponent (key); key.setBounds (560, 316, 176, 34);
+    content.addChildComponent (key); key.setBounds (696, 316, 84, 34);
 
     addChoice (modes, "mode", { { "齊唱", "所有人唱同一個旋律" }, { "喊聲", "一群人一起喊，不看音高" }, { "和聲", "照歌曲的調自動配三度、五度、八度" } },
-               [this] (int m) { showMode (m); });
+               [this] (int v) { content.mode = v; showMode(); });
     for (int i = 0; i < 3; ++i) modes.buttons[i]->setBounds (210 + i * 96, 14, 90, 36);
 
     setResizable (true, true);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio ((double) kW / kH);
     setResizeLimits (kW * 2 / 3, kH * 2 / 3, kW * 2, kH * 2);
     setSize (kW, kH);
+    startTimerHz (15);
 }
 
 SardineEditor::~SardineEditor() { tips.setLookAndFeel (nullptr); setLookAndFeel (nullptr); }
@@ -297,14 +305,26 @@ void SardineEditor::place (const juce::String& id, juce::Rectangle<int> area, fl
         }
 }
 
-void SardineEditor::showMode (int mode)
+void SardineEditor::timerCallback()
 {
-    content.mode = mode;
+    if (! chord.isVisible()) return;
+    juce::StringArray notes;
+    for (int n = 0; n < 128; ++n) if ((proc.noteBits[n >> 6].load() >> (n & 63)) & 1) notes.add (juce::MidiMessage::getMidiNoteName (n, true, true, 3));   // Ableton calls note 60 C3
+    chord.setText (notes.isEmpty() ? zh ("等待 MIDI 和弦") : notes.joinIntoString (" "), juce::dontSendNotification);
+}
+
+void SardineEditor::showMode()
+{
+    // the values come from the callbacks: the parameter tree may not have caught up yet at this point
+    const int mode = content.mode;
+    const bool midi = mode == 2 && content.source == 1;
+    content.midi = midi;
     for (auto* k : knobs) { k->name.setVisible (false); k->slider.setVisible (false); }
-    for (int i = 0; i < presets.size(); ++i) presets[i]->setVisible (allPresets()[(size_t) i].mode == mode);
+    for (int i = 0; i < presets.size(); ++i) presets[i]->setVisible (allPresets()[(size_t) i].mode == (midi ? 3 : mode));
     for (auto* b : octaves.buttons) b->setVisible (mode == 0);
-    for (auto* b : scales.buttons) b->setVisible (mode == 2);
-    key.setVisible (mode == 2);
+    for (auto* b : scales.buttons) b->setVisible (mode == 2 && ! midi);
+    for (auto* b : sources.buttons) b->setVisible (mode == 2);
+    key.setVisible (mode == 2 && ! midi); chord.setVisible (midi); timerCallback();
 
     if (mode == 2)
     {

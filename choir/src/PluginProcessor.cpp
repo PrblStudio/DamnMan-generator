@@ -33,6 +33,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout SardineProcessor::layout()
     percent ("grit", "Shout Grit", d.grit);
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "key", 1 }, "Key", StringArray { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, 0));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "scale", 1 }, "Scale", StringArray { "Major", "Minor" }, 0));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "source", 1 }, "Harmony Source", StringArray { "Key", "MIDI" }, 0));   // since 0.4.0
     const char* names[] = { "Octave Up", "Fifth Up", "Third Up", "Third Down", "Octave Down" };
     const int singers[] = { 0, 0, 2, 2, 0 };
     const float pans[] = { 0, 35, -45, 45, 0 };
@@ -70,7 +71,7 @@ ChoirParams SardineProcessor::currentParams() const
     p.lead = juce::Decibels::decibelsToGain (value ("lead"), -39.9f);
     p.mode = (ChoirMode) (int) value ("mode");
     p.grit = value ("grit") / 100;
-    p.key = (int) value ("key"); p.minorKey = value ("scale") > 0.5f;
+    p.key = (int) value ("key"); p.minorKey = value ("scale") > 0.5f; p.midi = value ("source") > 0.5f;
     for (int i = 0; i < ChoirEngine::kParts; ++i)
     {
         static const juce::String ids[3][ChoirEngine::kParts] = { { "singers1", "singers2", "singers3", "singers4", "singers5" },
@@ -85,6 +86,7 @@ ChoirParams SardineProcessor::currentParams() const
 void SardineProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     engine.prepare (sampleRate);
+    engine.clearNotes(); noteBits[0] = noteBits[1] = 0;
     engine.setParams (currentParams());
     work.setSize (2, std::max (samplesPerBlock, 512));
     outGain.reset (sampleRate, 0.03);
@@ -92,7 +94,18 @@ void SardineProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     setLatencySamples (engine.latencySamples());
 }
 
-void SardineProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void SardineProcessor::handleMidi (const juce::MidiMessage& m)
+{
+    if (m.isNoteOn() || m.isNoteOff())
+    {
+        const int n = m.getNoteNumber(); const uint64_t bit = uint64_t { 1 } << (n & 63); auto& bits = noteBits[n >> 6];
+        engine.setNote (n, m.isNoteOn());
+        if (m.isNoteOn()) bits.fetch_or (bit); else bits.fetch_and (~bit);
+    }
+    else if (m.isAllNotesOff() || m.isAllSoundOff()) { engine.clearNotes(); noteBits[0] = noteBits[1] = 0; }
+}
+
+void SardineProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
     const int total = buffer.getNumSamples(), nIn = getMainBusNumInputChannels(), nOut = getMainBusNumOutputChannels();
@@ -101,9 +114,13 @@ void SardineProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     outGain.setTargetValue (value ("bypass") > 0.5f ? 1.0f : juce::Decibels::decibelsToGain (value ("output")));
 
     float peak = 0;
-    for (int start = 0; start < total; start += work.getNumSamples())      // hosts may send more than they announced
+    auto event = midi.begin();
+    for (int start = 0, n = 0; start < total; start += n)
     {
-        const int n = std::min (work.getNumSamples(), total - start);
+        for (; event != midi.end() && (*event).samplePosition <= start; ++event) handleMidi ((*event).getMessage());
+        // hosts may send more than they announced; a block is also cut where the next MIDI event sits
+        n = std::min (work.getNumSamples(), total - start);
+        if (event != midi.end()) n = std::min (n, (*event).samplePosition - start);
         for (int c = 0; c < 2; ++c) work.copyFrom (c, 0, buffer, std::min (c, nIn - 1), start, n);
         engine.process (work.getWritePointer (0), work.getWritePointer (1), n);
         outGain.applyGain (work, n);
@@ -111,6 +128,8 @@ void SardineProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         else for (int c = 0; c < 2; ++c) buffer.copyFrom (c, start, work, c, 0, n);
         peak = std::max (peak, work.getMagnitude (0, n));
     }
+    for (; event != midi.end(); ++event) handleMidi ((*event).getMessage());
+    midi.clear();
     if (peak > level.load()) level = peak;
 }
 

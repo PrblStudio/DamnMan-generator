@@ -81,6 +81,13 @@ int main (int argc, char** argv)      // optional argument: test one sample rate
             const double want = 220 * std::pow (2.0, semis[i] / 12.0), cents = 1200 * std::log2 (pitchOf (run (x, fs, h, 512).L, (size_t) (fs * 0.9), fs, want) / want);
             check (std::abs (cents) < 4, "harmony lands on the note (cents)", cents, fs);
         }
+        // MIDI: silent without notes, then sings exactly the held note
+        auto me = std::make_unique<ChoirEngine>(); ChoirParams mp = none; mp.mode = ChoirMode::harmony; mp.midi = true; mp.parts[2] = { 1, 1.0f, 0.0f };
+        me->prepare (fs); me->setParams (mp); auto ml = x, mr = x; const auto at = (size_t) (fs * 0.5);
+        me->process (ml.data(), mr.data(), (int) at); me->setNote (64, true); me->process (&ml[at], &mr[at], (int) (x.size() - at));
+        const double e4 = 440 * std::pow (2.0, -5 / 12.0), mc = 1200 * std::log2 (pitchOf (ml, (size_t) (fs * 1.1), fs, e4) / e4);
+        check (rms (ml, 0, at) < 1e-6 && std::abs (mc) < 4, "MIDI note is sung in tune (cents)", mc, fs);
+
         ChoirParams gang = full; gang.mode = ChoirMode::shout; gang.lead = 0; gang.grit = 1;
         const auto s1 = run (x, fs, gang, 64), s2 = run (x, fs, gang, 1000); double sd = 0;
         for (size_t i = 0; i < x.size(); ++i) sd = std::max (sd, (double) std::abs (s1.L[i] - s2.L[i]));

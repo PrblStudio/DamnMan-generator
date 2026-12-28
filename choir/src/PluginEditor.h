@@ -26,7 +26,7 @@ public:
     static juce::Font font (float size, bool bold = false);
 };
 
-class SardineEditor : public juce::AudioProcessorEditor
+class SardineEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
     explicit SardineEditor (SardineProcessor&);
@@ -37,14 +37,15 @@ public:
 private:
     static constexpr int kW = 920, kH = 640;
     struct Knob { juce::String id; juce::Slider slider; juce::Label name; std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> link; };
-    struct Content : juce::Component { void paint (juce::Graphics&) override; int mode = 0; };
+    struct Content : juce::Component { void paint (juce::Graphics&) override; int mode = 0, source = 0; bool midi = false; };
     /** A row of buttons, one per value of a choice parameter. */
     struct Choice { juce::OwnedArray<juce::TextButton> buttons; std::unique_ptr<juce::ParameterAttachment> link; };
 
     void addKnob (const juce::String& id, const char* name, const char* tip);
     void place (const juce::String& id, juce::Rectangle<int> area, float nameSize = 14, const char* newName = nullptr, const char* newTip = nullptr);
     void addChoice (Choice&, const char* id, std::initializer_list<std::pair<const char*, const char*>> namesAndTips, std::function<void (int)> changed = {});
-    void showMode (int mode);
+    void showMode();
+    void timerCallback() override;
     void applyPreset (int index);
 
     SardineProcessor& proc;
@@ -53,7 +54,8 @@ private:
     SchoolView school;
     juce::OwnedArray<Knob> knobs;
     juce::OwnedArray<juce::TextButton> presets;
-    Choice modes, octaves, scales;
+    Choice modes, octaves, scales, sources;
+    juce::Label chord;          // which MIDI notes arrive
     juce::ComboBox key; std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> keyLink;
     juce::TooltipWindow tips { this, 500 };
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SardineEditor)

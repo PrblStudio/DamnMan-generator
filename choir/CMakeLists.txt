@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # A separate product from DamnMan Generator: configure this folder on its own (cmake -S choir -B build-choir).
 cmake_minimum_required(VERSION 3.22)
-project(SardineChoir VERSION 0.3.0 LANGUAGES C CXX)
+project(SardineChoir VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -46,7 +46,7 @@ juce_add_plugin(SardineChoir
   PLUGIN_CODE Sard              # do not change: projects find the plug-in by this code
   FORMATS ${CHOIR_FORMATS}
   IS_SYNTH FALSE
-  NEEDS_MIDI_INPUT FALSE
+  NEEDS_MIDI_INPUT TRUE
   NEEDS_MIDI_OUTPUT FALSE
   VST3_CATEGORIES Fx "Pitch Shift"
   AU_MAIN_TYPE kAudioUnitType_Effect

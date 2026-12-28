@@ -37,7 +37,7 @@ struct ChoirParams
     float lead       = 0.35f;   // linear gain of the untouched input
     float choir      = 1.0f;    // linear gain of the singers
     int   octaves    = 0;       // choir only: 0 unison, 1 + octave below, 2 + octave above, 3 both
-    float grit       = 0.5f;    // shout only: 0 .. 1  drive and rasp
+    float grit       = 0.25f;   // shout only: 0 .. 1  drive and rasp
     int   key        = 0;       // harmony only: 0 = C .. 11 = B
     bool  minorKey   = false;
     bool  midi       = false;   // harmony only: the parts sing the held MIDI notes instead
@@ -76,7 +76,7 @@ public:
         hMax = fs * 0.021;
         latency = (int) std::lround (fs * kLatencySec) + kChunk;
         for (int i = 0; i <= kWin; ++i) window[(size_t) i] = (float) (0.5 + 0.5 * std::cos (kPi * i / kWin));
-        reverb.prepare (fs);
+        reverb.prepare (fs); limiter.prepare (fs);
         slowUp = 1 - (float) std::exp (-1 / (0.004 * fs)); slowDown = 1 - (float) std::exp (-1 / (0.09 * fs));
         raspStep = (float) (75.0 / fs); raspK = 1 - (float) std::exp (-2 * kPi * 160 / fs); presK = 1 - (float) std::exp (-2 * kPi * 1800 / fs);
         seedVoices();
@@ -86,7 +86,7 @@ public:
     void reset()
     {
         for (auto* b : { &inL, &inR, &in, &low, &dec }) std::fill (b->begin(), b->end(), 0.0f);
-        outL.fill (0); outR.fill (0); lp1.clear(); lp2.clear(); reverb.clear();
+        outL.fill (0); outR.fill (0); lp1.clear(); lp2.clear(); reverb.clear(); limiter.clear();
         w = 0; chunkPos = 0; decCount = 0; decPos = 0; hopCount = 0;
         chords.fill ({}); nChords = 0; storeChord();
         frames.fill ({}); nFrames = 0; raw[0] = raw[1] = {};
@@ -98,12 +98,12 @@ public:
             std::fill (v.ring.begin(), v.ring.end(), 0.0f);
             v.next = 0; v.prevS = tu; v.gain = 0; v.delay = 0; v.lastMark = 0; v.phrase = -1; v.voicedTime = 0; v.lp = 0; v.active = false;
             v.noteDetune = v.noteFormant = 0; v.noteLevel = 1; v.unvoicedTime = 1; v.env = v.pulse = v.n1 = v.n2 = v.n3 = 0; v.airGate = 0; v.sounding = false; v.period = 0;
-            v.degree = -1000; v.interval = 0; v.gate = -1; v.fresh = true; v.slowEnv = v.rasp = v.raspTo = v.raspPos = v.pres = 0;
+            v.degree = -1000; v.interval = 0; v.gate = -1; v.fresh = true; v.slowEnv = v.rasp = v.raspTo = v.raspPos = v.pres = v.drv = 0;
         }
         infoMidi = 0; infoVoiced = false;
     }
 
-    int latencySamples() const { return latency; }
+    int latencySamples() const { return latency + limiter.look; }
     /** Held MIDI notes, from now on. Call between process() calls to place a change inside a block. */
     void setNote (int note, bool on)
     {
@@ -178,7 +178,7 @@ private:
         float noteDetune = 0, noteFormant = 0, noteLevel = 1;   // redrawn on every sung syllable
         double unvoicedTime = 1; float env = 0, pulse = 0, n1 = 0, n2 = 0, n3 = 0; float airGate = 0; bool sounding = false; double period = 0; Rng airRng;
         int degree = -1000; double interval = 0, src = 0; bool fresh = true;     // harmony note; shout read position
-        float gate = -1, panNow = 0, slowEnv = 0, rasp = 0, raspTo = 0, raspPos = 0, pres = 0;
+        float gate = -1, panNow = 0, slowEnv = 0, rasp = 0, raspTo = 0, raspPos = 0, pres = 0, drv = 0;
         int64_t lastMark = 0; int phrase = -1; bool active = false;
     };
 
@@ -227,6 +227,30 @@ private:
                 if (++pos[i] == (int) line[i].size()) pos[i] = 0;
             }
             l = y[0] - y[2] + y[4] - y[6]; r = y[1] - y[3] + y[5] - y[7];
+        }
+    };
+
+    /** Many voices can peak well above one voice, so the sum is held under -1 dBFS. The gain moves ahead of the peak, over
+        1.5 ms, so nothing is clipped. Peaks that are already in the untouched lead pass, which keeps bypass exact. */
+    struct Limiter
+    {
+        static constexpr float kCeil = 0.891f; static constexpr int kMax = 512;
+        int look = 72, pos = 0; float rel = 0, held = 1; double sum = 0;
+        std::array<float, kMax> dl {}, dr {}, need {}, soft {};
+        void prepare (double sr) { look = std::clamp ((int) std::lround (sr * 0.0015), 8, kMax); rel = 1 - (float) std::exp (-1 / (0.08 * sr)); clear(); }
+        void clear() { dl.fill (0); dr.fill (0); need.fill (1); soft.fill (1); held = 1; sum = look; pos = 0; }
+        void run (float& l, float& r, float lead)
+        {
+            const float pk = std::max (std::abs (l), std::abs (r)), top = std::max (kCeil, lead);
+            const auto p = (size_t) pos;
+            need[p] = pk > top ? top / pk : 1.0f;
+            const float low = *std::min_element (need.begin(), need.begin() + look);
+            held = std::min (low, held + (1 - held) * rel);
+            if (held > 0.99999f) held = std::min (low, 1.0f);
+            sum += (double) held - soft[p]; soft[p] = held;
+            std::swap (l, dl[p]); std::swap (r, dr[p]);
+            if (++pos == look) { pos = 0; sum = 0; for (int i = 0; i < look; ++i) sum += soft[(size_t) i]; }
+            const float g = (float) (sum / look); l *= g; r *= g;
         }
     };
 
@@ -644,11 +668,16 @@ private:
         v.raspPos -= raspStep;
         if (v.raspPos <= 0) { v.raspPos = 0.5f + 0.7f * v.airRng.uni(); v.raspTo = v.airRng.uni(); }
         v.rasp += raspK * (v.raspTo - v.rasp);
-        const float ref = v.slowEnv * 1.6f + 1e-6f, drive = 1 + 5 * g;
-        float y = ref * std::tanh (x / ref * drive) / std::pow (drive, 0.62f);
-        y = (x + (y - x) * std::min (1.0f, g * 1.6f)) * (1 - 0.75f * g * v.rasp) * (1 + 0.35f * g);
+        const float ref = v.slowEnv * 1.6f + 1e-6f, drive = 1 + 3.5f * g;
+        const float u = x / ref * drive, du = u - v.drv;
+        // the average of tanh between two samples instead of its value at one: far less of the harsh aliasing
+        auto lnCosh = [] (float q) { const float m = std::abs (q); return m + std::log1p (std::exp (-2 * m)) - 0.69314718f; };
+        const float shaped = std::abs (du) > 0.02f ? (lnCosh (u) - lnCosh (v.drv)) / du : std::tanh (0.5f * (u + v.drv));
+        v.drv = u;
+        float y = ref * shaped / std::pow (drive, 0.62f);
+        y = (x + (y - x) * std::min (1.0f, g * 1.6f)) * (1 - 0.45f * g * v.rasp) * (1 + 0.2f * g);
         v.pres += presK * (y - v.pres);
-        return y + (y - v.pres) * 0.7f * g;
+        return y + (y - v.pres) * 0.45f * g;
     }
 
     void render()      // produces the next kChunk output samples
@@ -671,12 +700,16 @@ private:
         }
         // harmony parts are set against the lead one by one, so adding a part must not turn the others down
         const float norm = prm.mode == ChoirMode::harmony ? 1.0f : power > 0 ? (float) (1.0 / std::sqrt (power)) : 0.0f, kg = 1.0f - (float) std::exp (-(double) kChunk / (0.04 * fs));
+        // lead and singers share the level of one voice, so turning either up does not push the track into the red
+        double total = (double) prm.lead * prm.lead;
+        total += prm.mode == ChoirMode::harmony ? power * prm.choir * prm.choir : power > 0 ? (double) prm.choir * prm.choir : 0.0;
+        const float share = prm.choir > 0 && total > 1 ? (float) (1.0 / std::sqrt (total)) : 1.0f;
         const bool shout = prm.mode == ChoirMode::shout;
         const float sendAmt = 0.10f + 0.35f * prm.room;
         for (int i = 0; i < kMaxVoices; ++i)
         {
             auto& v = voice[(size_t) i];
-            const float want = target[(size_t) i] * norm * prm.choir;
+            const float want = target[(size_t) i] * norm * prm.choir * share;
             if (want <= 0 && v.gain < 1e-4f)
             {
                 if (v.active) { v.active = false; v.gain = 0; std::fill (v.ring.begin(), v.ring.end(), 0.0f); }
@@ -716,8 +749,11 @@ private:
         {
             float rl, rr; reverb.run (send[(size_t) n], rl, rr);
             const auto d = (size_t) ((outTime + n - latency) & inMask);
-            leadGain += (prm.lead - leadGain) * 0.002f;
-            outL[(size_t) n] += rl * wet + inL[d] * leadGain; outR[(size_t) n] += rr * wet + inR[d] * leadGain;
+            leadGain += (prm.lead * share - leadGain) * 0.002f;
+            const float dl = inL[d] * leadGain, dr = inR[d] * leadGain;
+            float& l = outL[(size_t) n]; float& r = outR[(size_t) n];
+            l += rl * wet + dl; r += rr * wet + dr;
+            limiter.run (l, r, std::max (std::abs (dl), std::abs (dr)));
         }
     }
 
@@ -729,6 +765,6 @@ private:
     std::vector<float> inL, inR, in, low, dec, frame, cmnd;
     std::array<Frame, kFrames> frames {}; Frame raw[2]; std::array<Mark, kMarks> marks {};
     std::array<float, kWin + 1> window {}; std::array<float, kChunk> outL {}, outR {};
-    std::array<Voice, kMaxVoices> voice; std::array<bool, 128> held {}; std::array<Chord, kChords> chords {}; int64_t nChords = 0; Biquad lp1, lp2; Reverb reverb;
+    std::array<Voice, kMaxVoices> voice; std::array<bool, 128> held {}; std::array<Chord, kChords> chords {}; int64_t nChords = 0; Biquad lp1, lp2; Reverb reverb; Limiter limiter;
     float slowUp = 0, slowDown = 0, raspStep = 0, raspK = 0, presK = 0;
 };

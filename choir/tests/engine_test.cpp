@@ -68,6 +68,22 @@ int main (int argc, char** argv)      // optional argument: test one sample rate
         for (size_t i = (size_t) fs; i < (size_t) (fs * 1.4); ++i) e = std::max (e, (double) std::abs (d.L[i] - x[i - (size_t) d.latency]));
         check (e < 1e-3, "lead is exactly latency samples late", e, fs);
 
+        // a loud, finished vocal: the group stays under -1 dBFS, and the lead alone is still left untouched
+        auto hot = x; float top = 0; for (float v : hot) top = std::max (top, std::abs (v));
+        for (float& v : hot) v *= 0.98f / top;
+        const auto quietEnough = [&] (ChoirMode mode)
+        {
+            ChoirParams p = full; p.mode = mode; p.lead = 1; for (auto& h : p.parts) h = { 6, 1.0f, 0.0f };
+            const auto o = run (hot, fs, p, 256); double m = 0;
+            for (size_t i = 0; i < hot.size(); ++i) m = std::max ({ m, (double) std::abs (o.L[i]), (double) std::abs (o.R[i]) });
+            // peaks of the lead itself may pass, so the limit here is the input's own peak
+            check (m <= 0.985, "a loud vocal does not clip", m, fs);
+        };
+        for (auto mode : { ChoirMode::choir, ChoirMode::shout, ChoirMode::harmony }) quietEnough (mode);
+        const auto hd = run (hot, fs, dry, 256); e = 0;
+        for (size_t i = (size_t) fs; i < (size_t) (fs * 1.4); ++i) e = std::max (e, (double) std::abs (hd.L[i] - hot[i - (size_t) hd.latency]));
+        check (e < 1e-3, "a loud lead alone is not limited", e, fs);
+
         ChoirParams group; group.voices = 32; group.pitch = 0.6f; group.vibrato = 0; group.lead = 0; group.room = 0;
         const auto c = run (x, fs, group, 512); double mid = 0; int m = 0;
         for (double t = 0.6; t < 1.4; t += 0.1) { mid += 1200 * std::log2 (pitchOf (c.L, (size_t) (fs * t), fs, 220) / 220); ++m; }

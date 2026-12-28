@@ -1,0 +1,10 @@
+# torch and torchaudio 2.8.0 come first, from the PyTorch site (see Install-AI.ps1)
+numpy<2.3
+scipy
+soundfile
+pyyaml
+munch==4.0.0
+einops
+librosa==0.11.0
+transformers==4.46.3
+matplotlib

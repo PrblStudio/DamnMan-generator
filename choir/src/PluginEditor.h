@@ -35,11 +35,16 @@ public:
     void resized() override;
 
 private:
-    static constexpr int kW = 920, kH = 580;
-    struct Knob { juce::Slider slider; juce::Label name; std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> link; };
-    struct Content : juce::Component { void paint (juce::Graphics&) override; };
+    static constexpr int kW = 920, kH = 640;
+    struct Knob { juce::String id; juce::Slider slider; juce::Label name; std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> link; };
+    struct Content : juce::Component { void paint (juce::Graphics&) override; int mode = 0; };
+    /** A row of buttons, one per value of a choice parameter. */
+    struct Choice { juce::OwnedArray<juce::TextButton> buttons; std::unique_ptr<juce::ParameterAttachment> link; };
 
-    void addKnob (const char* id, const char* name, const char* tip, juce::Rectangle<int> area, float nameSize);
+    void addKnob (const juce::String& id, const char* name, const char* tip);
+    void place (const juce::String& id, juce::Rectangle<int> area, float nameSize = 14, const char* newName = nullptr, const char* newTip = nullptr);
+    void addChoice (Choice&, const char* id, std::initializer_list<std::pair<const char*, const char*>> namesAndTips, std::function<void (int)> changed = {});
+    void showMode (int mode);
     void applyPreset (int index);
 
     SardineProcessor& proc;
@@ -47,8 +52,9 @@ private:
     Content content;            // laid out at a fixed size and scaled as a whole
     SchoolView school;
     juce::OwnedArray<Knob> knobs;
-    juce::OwnedArray<juce::TextButton> presets, octaves;
-    std::unique_ptr<juce::ParameterAttachment> octaveLink;
+    juce::OwnedArray<juce::TextButton> presets;
+    Choice modes, octaves, scales;
+    juce::ComboBox key; std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> keyLink;
     juce::TooltipWindow tips { this, 500 };
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SardineEditor)
 };

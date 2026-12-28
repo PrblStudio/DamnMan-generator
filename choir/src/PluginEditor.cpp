@@ -9,14 +9,36 @@ namespace
 
     juce::String zh (const char* s) { return juce::String::fromUTF8 (s); }
 
-    struct Preset { const char* name; const char* tip; float voices, pitch, timing, character, vibrato, consonants, width, room, lead; };
-    const Preset kPresets[] =
+    /** Presets only touch what they list; output level, key and scale stay as they are. */
+    struct Preset { int mode; const char* name; const char* tip; std::vector<std::pair<const char*, float>> values; };
+    const std::vector<Preset>& allPresets()
     {
-        { "疊唱小組", "4 人，貼近主唱，適合流行歌副歌",   4, 35, 35, 45, 20, 70, 85, 12,  -4 },
-        { "合唱團",   "12 人，自然的合唱團",             12, 45, 45, 50, 35, 45, 80, 25,  -9 },
-        { "大合唱",   "24 人，站得比較遠，空間比較大",     24, 55, 55, 65, 45, 35, 95, 50, -16 },
-        { "全場大喊", "32 人，不整齊的觀眾齊唱",         32, 95, 95, 90, 15, 60, 100, 60, -30 },
-    };
+        auto choir = [] (float n, float pi, float ti, float ch, float vi, float co, float wi, float ro, float le)
+        { return std::vector<std::pair<const char*, float>> { { "voices", n }, { "pitch", pi }, { "timing", ti }, { "character", ch }, { "vibrato", vi },
+                                                              { "consonants", co }, { "width", wi }, { "room", ro }, { "lead", le } }; };
+        auto shout = [] (float n, float gr, float ti, float ch, float wi, float ro, float le)
+        { return std::vector<std::pair<const char*, float>> { { "voices", n }, { "grit", gr }, { "timing", ti }, { "character", ch }, { "width", wi }, { "room", ro }, { "lead", le } }; };
+        auto harmony = [] (float up8, float up5, float up3, float dn3, float dn8, float lv)
+        { return std::vector<std::pair<const char*, float>> { { "singers1", up8 }, { "singers2", up5 }, { "singers3", up3 }, { "singers4", dn3 }, { "singers5", dn8 },
+              { "level1", lv - 4 }, { "level2", lv - 1 }, { "level3", lv }, { "level4", lv }, { "level5", lv - 1 },
+              { "pan1", 0 }, { "pan2", 35 }, { "pan3", -45 }, { "pan4", 45 }, { "pan5", 0 },
+              { "pitch", 30 }, { "timing", 30 }, { "character", 40 }, { "vibrato", 25 }, { "consonants", 35 }, { "width", 80 }, { "room", 18 }, { "lead", 0 } }; };
+        static const std::vector<Preset> list
+        {
+            { 0, "疊唱小組", "4 人，貼近主唱，適合流行歌副歌", choir (4, 35, 35, 45, 20, 70, 85, 12, -4) },
+            { 0, "合唱團",   "12 人，自然的合唱團",           choir (12, 45, 45, 50, 35, 45, 80, 25, -9) },
+            { 0, "大合唱",   "24 人，站得比較遠，空間比較大",   choir (24, 55, 55, 65, 45, 35, 95, 50, -16) },
+            { 1, "幫喊",     "4 人，緊跟主唱，適合饒舌疊字",   shout (4, 35, 20, 50, 90, 12, -3) },
+            { 1, "兄弟團",   "10 人，粗一點、鬆一點",         shout (10, 60, 40, 75, 95, 30, -9) },
+            { 1, "全場大喊", "28 人，不整齊的觀眾",           shout (28, 45, 90, 100, 100, 65, -24) },
+            { 2, "上三度",   "主唱上面加一個三度",           harmony (0, 0, 2, 0, 0, -6) },
+            { 2, "上下三度", "主唱上下各一個三度",           harmony (0, 0, 2, 2, 0, -7) },
+            { 2, "厚和聲",   "三度、五度和低八度一起疊",       harmony (0, 2, 3, 3, 2, -9) },
+        };
+        return list;
+    }
+    constexpr const char* kPartNames[] = { "高八度", "上五度", "上三度", "下三度", "低八度" };
+    const juce::Colour kPartColours[] = { juce::Colour (0xffffb3a0), juce::Colour (0xfff2a6d8), juce::Colour (0xff9be38f), juce::Colour (0xff7fd4e5), juce::Colour (0xff7fa5e5) };
 }
 
 // ------------------------------------------------------------------ look
@@ -43,6 +65,13 @@ SardineLook::SardineLook()
     setColour (juce::TextEditor::highlightColourId, kCoral.withAlpha (0.5f));
     setColour (juce::TextButton::textColourOffId, kFoam);
     setColour (juce::TextButton::textColourOnId, kDeep);
+    setColour (juce::ComboBox::backgroundColourId, kMid);
+    setColour (juce::ComboBox::outlineColourId, juce::Colours::transparentBlack);
+    setColour (juce::ComboBox::textColourId, kFoam);
+    setColour (juce::ComboBox::arrowColourId, kFoam);
+    setColour (juce::PopupMenu::backgroundColourId, kDeep);
+    setColour (juce::PopupMenu::textColourId, kFoam);
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, kMid);
     setColour (juce::TooltipWindow::backgroundColourId, kFoam);
     setColour (juce::TooltipWindow::textColourId, kDeep);
     setDefaultSansSerifTypeface (font (14).getTypefacePtr());
@@ -119,32 +148,39 @@ void SchoolView::paint (juce::Graphics& g)
     g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1d6f86), 0, 0, juce::Colour (0xff0a2736), 0, b.getHeight(), false));
     g.fillRect (b);
 
-    ChoirParams p; p.octaves = (int) proc.value ("octaves"); layoutOnly.setParams (p);
-    const int n = (int) proc.value ("voices");
-    const float width = proc.value ("width") / 100, room = proc.value ("room") / 100, drift = proc.value ("timing") / 100, singing = juce::jlimit (0.0f, 1.0f, glow * 2.5f);
-    std::vector<int> order ((size_t) n); std::iota (order.begin(), order.end(), 0);
+    const ChoirParams p = proc.currentParams(); layoutOnly.setParams (p);
+    const float room = p.room, drift = p.timing, singing = juce::jlimit (0.0f, 1.0f, glow * 2.5f);
+    const bool harmony = p.mode == ChoirMode::harmony, shout = p.mode == ChoirMode::shout;
+    std::vector<int> order; for (int i = 0; i < ChoirEngine::kMaxVoices; ++i) if (layoutOnly.look (i).on) order.push_back (i);
     std::sort (order.begin(), order.end(), [this] (int a, int c) { return layoutOnly.look (a).depth > layoutOnly.look (c).depth; });
     for (int i : order)
     {
         const auto v = layoutOnly.look (i);
         const float far = v.depth * (0.45f + 0.55f * room), size = 34.0f * (1.0f - 0.55f * far);
         const float wob = (float) std::sin (phase * (1.1 + 0.07 * i) + i * 2.4);
-        const float x = b.getCentreX() + v.pan * width * (b.getWidth() / 2 - 48) + wob * 5 * drift;
-        const float y = b.getHeight() * (0.80f - 0.62f * v.depth) + (float) std::cos (phase * 0.9 + i * 1.7) * (2 + 5 * drift);
-        const auto col = (v.semis < 0 ? juce::Colour (0xff7fb2e5) : v.semis > 0 ? juce::Colour (0xffffb3a0) : kSilver).withAlpha (1.0f - 0.6f * far);
-        drawFish (g, { x, y }, size, x > b.getCentreX(), col, singing * (0.6f + 0.4f * wob), 0.10f * (float) std::sin (phase * 7 + i));
+        const float x = b.getCentreX() + v.pan * (b.getWidth() / 2 - 48) + wob * 5 * drift;
+        // choir: height is distance. Harmony: height is pitch, one shoal per part
+        const float row = harmony ? 0.13f + 0.17f * (float) v.part + 0.07f * (v.depth - 0.5f) + (v.part > 2 ? 0.05f : 0.0f) : 0.80f - 0.62f * v.depth;
+        const float y = b.getHeight() * row + (float) std::cos (phase * 0.9 + i * 1.7) * (2 + 5 * drift);
+        const auto col = (v.part >= 0 ? kPartColours[v.part] : kSilver).withAlpha (1.0f - 0.6f * far);
+        drawFish (g, { x, y }, size, x > b.getCentreX(), col, singing * (0.6f + 0.4f * wob) * (shout ? 1.8f : 1.0f), 0.10f * (float) std::sin (phase * (shout ? 13 : 7) + i));
     }
     const float lead = juce::jlimit (0.0f, 1.0f, (proc.value ("lead") + 40.0f) / 40.0f);
     if (lead > 0.0f)
-        drawFish (g, { b.getCentreX(), b.getHeight() * 0.86f }, 40.0f, true, kGold.withAlpha (0.25f + 0.75f * lead), singing, 0.08f * (float) std::sin (phase * 6));
+        drawFish (g, { b.getCentreX(), b.getHeight() * (harmony ? 0.56f : 0.86f) }, 40.0f, true, kGold.withAlpha (0.25f + 0.75f * lead), singing, 0.08f * (float) std::sin (phase * 6));
 }
 
 // ------------------------------------------------------------------ editor
 void SardineEditor::Content::paint (juce::Graphics& g)
 {
     g.fillAll (kPanel);
-    g.setColour (kFoam); g.setFont (SardineLook::font (26, true)); g.drawText (zh ("沙丁魚合唱團"), 24, 14, 190, 36, juce::Justification::centredLeft);
-    g.setColour (kDim); g.setFont (SardineLook::font (14)); g.drawText ("Sardine Choir", 208, 20, 120, 28, juce::Justification::centredLeft);
+    g.setColour (kFoam); g.setFont (SardineLook::font (24, true)); g.drawText (zh ("沙丁魚合唱團"), 24, 14, 170, 36, juce::Justification::centredLeft);
+    if (mode != 2) return;
+    for (int i = 0; i < ChoirEngine::kParts; ++i)
+    {
+        g.setColour (kDeep.withAlpha (0.45f)); g.fillRoundedRectangle (24.0f + 104 * (float) i, 312, 98, 312, 8);
+        g.setColour (kPartColours[i]); g.setFont (SardineLook::font (16, true)); g.drawText (zh (kPartNames[i]), 24 + 104 * i, 318, 98, 24, juce::Justification::centred);
+    }
 }
 
 SardineEditor::SardineEditor (SardineProcessor& p) : AudioProcessorEditor (p), proc (p), school (p)
@@ -154,39 +190,47 @@ SardineEditor::SardineEditor (SardineProcessor& p) : AudioProcessorEditor (p), p
     addAndMakeVisible (content);
     content.addAndMakeVisible (school); school.setBounds (24, 62, 872, 236);
 
-    for (int i = 0; i < (int) std::size (kPresets); ++i)
+    for (int i = 0; i < (int) allPresets().size(); ++i)
     {
-        auto* b = presets.add (new juce::TextButton (zh (kPresets[i].name)));
-        b->setTooltip (zh (kPresets[i].tip));
+        auto* b = presets.add (new juce::TextButton (zh (allPresets()[(size_t) i].name)));
+        b->setTooltip (zh (allPresets()[(size_t) i].tip));
         b->onClick = [this, i] { applyPreset (i); };
-        content.addAndMakeVisible (b); b->setBounds (496 + i * 101, 16, 95, 32);
+        content.addChildComponent (b); b->setBounds (602 + (i % 3) * 100, 16, 94, 32);
     }
 
-    addKnob ("voices", "人數", "有幾個人一起唱（2 到 32 人）", { 24, 318, 170, 220 }, 20);
-    const int x0 = 210, kw = 98;
-    addKnob ("character",  "嗓音差異", "每個人嗓音粗細和明暗差多少。越高越像不同的人，太高會不自然", { x0, 318, kw, 122 }, 14);
-    addKnob ("pitch",      "音準差異", "每個人的音準差多少，會隨時間慢慢飄", { x0 + kw, 318, kw, 122 }, 14);
-    addKnob ("timing",     "進拍差異", "每個人早進或晚進多少", { x0 + kw * 2, 318, kw, 122 }, 14);
-    addKnob ("vibrato",    "抖音", "長音時每個人自己的抖音", { x0 + kw * 3, 318, kw, 122 }, 14);
-    addKnob ("consonants", "子音", "多少人把ㄙ、ㄊ、ㄎ唱清楚。太高時子音會散開變吵", { x0, 446, kw, 122 }, 14);
-    addKnob ("width",      "寬度", "左右站開的範圍", { x0 + kw, 446, kw, 122 }, 14);
-    addKnob ("room",       "空間", "站多遠，加上多少殘響", { x0 + kw * 2, 446, kw, 122 }, 14);
-    addKnob ("lead",       "主唱", "原本那一軌的音量，轉到底就是關掉", { 700, 318, 98, 122 }, 14);
-    addKnob ("output",     "總音量", "外掛輸出的音量", { 798, 318, 98, 122 }, 14);
-    for (auto* k : knobs) if (k->name.getText() == zh ("主唱")) k->slider.getProperties().set ("gold", true);
-
-    const char* names[] = { "同音", "加低八度", "加高八度", "高低都加" };
-    const char* octTips[] = { "所有人唱同一個音", "三分之一的人低八度唱", "三分之一的人高八度唱", "高低八度各三分之一，像男女混聲" };
-    octaveLink = std::make_unique<juce::ParameterAttachment> (*proc.apvts.getParameter ("octaves"), [this] (float v)
-        { for (int i = 0; i < octaves.size(); ++i) octaves[i]->setToggleState (i == juce::roundToInt (v), juce::dontSendNotification); });
-    for (int i = 0; i < 4; ++i)
+    addKnob ("voices",     "人數", "有幾個人（2 到 32 人）");
+    addKnob ("character",  "嗓音差異", "每個人嗓音粗細和明暗差多少。越高越像不同的人，太高會不自然");
+    addKnob ("pitch",      "音準差異", "每個人的音準差多少，會隨時間慢慢飄");
+    addKnob ("timing",     "進拍差異", "每個人早進或晚進多少");
+    addKnob ("vibrato",    "抖音", "長音時每個人自己的抖音");
+    addKnob ("consonants", "子音", "多少人把ㄙ、ㄊ、ㄎ唱清楚。太高時子音會散開變吵");
+    addKnob ("grit",       "兇度", "嗓子有多用力：越高越粗、越破、越往前衝");
+    addKnob ("width",      "寬度", "左右站開的範圍");
+    addKnob ("room",       "空間", "站多遠，加上多少殘響");
+    addKnob ("lead",       "主唱", "原本那一軌的音量，轉到底就是關掉");
+    addKnob ("output",     "總音量", "外掛輸出的音量");
+    for (int i = 0; i < ChoirEngine::kParts; ++i)
     {
-        auto* b = octaves.add (new juce::TextButton (zh (names[i])));
-        b->setTooltip (zh (octTips[i]));
-        b->onClick = [this, i] { octaveLink->setValueAsCompleteGesture ((float) i); };
-        content.addAndMakeVisible (b); b->setBounds (626 + (i % 2) * 137, 462 + (i / 2) * 44, 131, 36);
+        const juce::String n (i + 1);
+        addKnob ("singers" + n, "人數", "這個聲部有幾個人，0 就是關掉");
+        addKnob ("level" + n,   "音量", "這個聲部的音量");
+        addKnob ("pan" + n,     "位置", "這個聲部站在左邊還是右邊");
     }
-    octaveLink->sendInitialUpdate();
+
+    addChoice (octaves, "octaves", { { "同音", "所有人唱同一個音" }, { "加低八度", "三分之一的人低八度唱" }, { "加高八度", "三分之一的人高八度唱" },
+                                     { "高低都加", "高低八度各三分之一，像男女混聲" } });
+    for (int i = 0; i < 4; ++i) octaves.buttons[i]->setBounds (626 + (i % 2) * 137, 476 + (i / 2) * 46, 131, 38);
+    addChoice (scales, "scale", { { "大調", "用大調音階找和聲" }, { "小調", "用自然小調音階找和聲" } });
+    for (int i = 0; i < 2; ++i) scales.buttons[i]->setBounds (744 + i * 78, 316, 74, 34);
+
+    key.addItemList ({ "C", "C# / Db", "D", "D# / Eb", "E", "F", "F# / Gb", "G", "G# / Ab", "A", "A# / Bb", "B" }, 1);
+    key.setTooltip (zh ("這首歌是什麼調。選錯調，和聲會不合"));
+    keyLink = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "key", key);
+    content.addChildComponent (key); key.setBounds (560, 316, 176, 34);
+
+    addChoice (modes, "mode", { { "齊唱", "所有人唱同一個旋律" }, { "喊聲", "一群人一起喊，不看音高" }, { "和聲", "照歌曲的調自動配三度、五度、八度" } },
+               [this] (int m) { showMode (m); });
+    for (int i = 0; i < 3; ++i) modes.buttons[i]->setBounds (210 + i * 96, 14, 90, 36);
 
     setResizable (true, true);
     if (auto* c = getConstrainer()) c->setFixedAspectRatio ((double) kW / kH);
@@ -196,39 +240,102 @@ SardineEditor::SardineEditor (SardineProcessor& p) : AudioProcessorEditor (p), p
 
 SardineEditor::~SardineEditor() { tips.setLookAndFeel (nullptr); setLookAndFeel (nullptr); }
 
-void SardineEditor::addKnob (const char* id, const char* name, const char* tip, juce::Rectangle<int> area, float nameSize)
+void SardineEditor::addChoice (Choice& c, const char* id, std::initializer_list<std::pair<const char*, const char*>> items, std::function<void (int)> changed)
 {
-    auto* k = knobs.add (new Knob);
-    if (nameSize > 16) k->slider.getProperties().set ("big", true);
+    for (const auto& [name, tip] : items)
+    {
+        auto* b = c.buttons.add (new juce::TextButton (zh (name)));
+        b->setTooltip (zh (tip));
+        content.addAndMakeVisible (b);
+        b->onClick = [&c, i = c.buttons.size() - 1] { c.link->setValueAsCompleteGesture ((float) i); };
+    }
+    c.link = std::make_unique<juce::ParameterAttachment> (*proc.apvts.getParameter (id), [&c, changed] (float v)
+    {
+        const int now = juce::roundToInt (v);
+        for (int i = 0; i < c.buttons.size(); ++i) c.buttons[i]->setToggleState (i == now, juce::dontSendNotification);
+        if (changed) changed (now);
+    });
+    c.link->sendInitialUpdate();
+}
+
+void SardineEditor::addKnob (const juce::String& id, const char* name, const char* tip)
+{
+    auto* k = knobs.add (new Knob); k->id = id;
     k->slider.setLookAndFeel (&look);
     k->slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-    k->slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, area.getWidth(), nameSize > 16 ? 30 : 20);
     k->slider.setTooltip (zh (tip));
+    if (id == "lead") k->slider.getProperties().set ("gold", true);
+    if (id == "voices") k->slider.getProperties().set ("big", true);
+    k->slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 90, id == "voices" ? 30 : 18);
     k->link = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, id, k->slider);
-    const juce::String key (id);
-    k->slider.textFromValueFunction = [key] (double v) -> juce::String
+    k->slider.textFromValueFunction = [id] (double v) -> juce::String
     {
-        if (key == "voices") return juce::String (juce::roundToInt (v)) + zh (" 人");
-        if (key == "lead" && v <= -39.9) return zh ("關");
-        if (key == "lead" || key == "output") return (v > 0.04 ? "+" : "") + juce::String (v, 1) + " dB";
+        if (id == "voices") return juce::String (juce::roundToInt (v)) + zh (" 人");
+        if (id.startsWith ("singers")) return v < 0.5 ? zh ("關") : juce::String (juce::roundToInt (v)) + zh (" 人");
+        if (id.startsWith ("pan")) return std::abs (v) < 0.5 ? zh ("中間") : zh (v < 0 ? "左 " : "右 ") + juce::String (juce::roundToInt (std::abs (v)));
+        if (id == "lead" && v <= -39.9) return zh ("關");
+        if (id == "lead" || id == "output" || id.startsWith ("level")) return (v > 0.04 ? "+" : "") + juce::String (v, 1) + " dB";
         return juce::String (juce::roundToInt (v)) + "%";
     };
     k->slider.updateText();
     k->name.setText (zh (name), juce::dontSendNotification);
-    k->name.setFont (SardineLook::font (nameSize, nameSize > 16));
     k->name.setJustificationType (juce::Justification::centred);
     k->name.setInterceptsMouseClicks (false, false);
-    content.addAndMakeVisible (k->name); content.addAndMakeVisible (k->slider);
-    k->name.setBounds (area.removeFromTop ((int) nameSize + 8));
-    k->slider.setBounds (area);
+    content.addChildComponent (k->name); content.addChildComponent (k->slider);
+}
+
+void SardineEditor::place (const juce::String& id, juce::Rectangle<int> area, float nameSize, const char* newName, const char* newTip)
+{
+    for (auto* k : knobs)
+        if (k->id == id)
+        {
+            if (newName != nullptr) k->name.setText (zh (newName), juce::dontSendNotification);
+            if (newTip != nullptr) k->slider.setTooltip (zh (newTip));
+            k->name.setFont (SardineLook::font (nameSize, nameSize > 16));
+            k->name.setBounds (area.removeFromTop ((int) nameSize + 6)); k->slider.setBounds (area);
+            k->name.setVisible (true); k->slider.setVisible (true);
+        }
+}
+
+void SardineEditor::showMode (int mode)
+{
+    content.mode = mode;
+    for (auto* k : knobs) { k->name.setVisible (false); k->slider.setVisible (false); }
+    for (int i = 0; i < presets.size(); ++i) presets[i]->setVisible (allPresets()[(size_t) i].mode == mode);
+    for (auto* b : octaves.buttons) b->setVisible (mode == 0);
+    for (auto* b : scales.buttons) b->setVisible (mode == 2);
+    key.setVisible (mode == 2);
+
+    if (mode == 2)
+    {
+        for (int i = 0; i < ChoirEngine::kParts; ++i)
+        {
+            const juce::String n (i + 1); const int x = 28 + 104 * i;
+            place ("singers" + n, { x, 344, 90, 92 }, 13); place ("level" + n, { x, 437, 90, 92 }, 13); place ("pan" + n, { x, 530, 90, 92 }, 13);
+        }
+        const std::pair<const char*, const char*> shared[] = { { "character", "嗓音差異" }, { "pitch", "音準差異" }, { "timing", "進拍差異" }, { "vibrato", "抖音" },
+                                                               { "width", "寬度" }, { "room", "空間" }, { "lead", "主唱" }, { "output", "總音量" } };
+        for (int i = 0; i < 8; ++i) place (shared[i].first, { 556 + (i % 4) * 86, 364 + (i / 4) * 130, 82, 118 }, 14, shared[i].second);
+        content.repaint();
+        return;
+    }
+
+    const int kw = 98, y0 = 320, y1 = 470, h = 136;
+    place ("voices", { 24, y0, 170, 260 }, 20);
+    const bool shout = mode == 1;
+    auto at = [&] (int col, int row) { return juce::Rectangle<int> (210 + col * kw, row == 0 ? y0 : y1, kw, h); };
+    place ("character", at (0, 0), 14, shout ? "粗細差異" : "嗓音差異", shout ? "有人聲音粗、有人聲音細，差多少" : "每個人嗓音粗細和明暗差多少。越高越像不同的人，太高會不自然");
+    place ("timing", at (2, 0), 14, shout ? "鬆散度" : "進拍差異", shout ? "轉小是整齊的口號，轉大是各喊各的觀眾" : "每個人早進或晚進多少");
+    if (shout) place ("grit", at (1, 0));
+    else { place ("pitch", at (1, 0)); place ("vibrato", at (3, 0)); place ("consonants", at (0, 1)); }
+    place ("width", at (shout ? 0 : 1, 1)); place ("room", at (shout ? 1 : 2, 1), 14, shout ? "房間大小" : "空間");
+    place ("lead", { 700, y0, kw, h }, 14, shout ? "原聲" : "主唱"); place ("output", { 700 + kw, y0, kw, h });
+    content.repaint();
 }
 
 void SardineEditor::applyPreset (int index)
 {
-    const auto& s = kPresets[index];
-    const std::pair<const char*, float> values[] = { { "voices", s.voices }, { "pitch", s.pitch }, { "timing", s.timing }, { "character", s.character },
-        { "vibrato", s.vibrato }, { "consonants", s.consonants }, { "width", s.width }, { "room", s.room }, { "lead", s.lead } };
-    for (const auto& [id, v] : values)
+    for (const auto& [id, v] : allPresets()[(size_t) index].values)
         if (auto* prm = proc.apvts.getParameter (id)) { prm->beginChangeGesture(); prm->setValueNotifyingHost (prm->convertTo0to1 (v)); prm->endChangeGesture(); }
 }
 

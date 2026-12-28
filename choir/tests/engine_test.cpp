@@ -43,10 +43,11 @@ static double pitchOf (const std::vector<float>& x, size_t at, double fs, double
 }
 static double rms (const std::vector<float>& x, size_t a, size_t b) { double s = 0; for (size_t i = a; i < b; ++i) s += (double) x[i] * x[i]; return std::sqrt (s / (double) (b - a)); }
 
-int main()
+int main (int argc, char** argv)      // optional argument: test one sample rate only
 {
     for (double fs : { 44100.0, 48000.0, 96000.0, 192000.0 })
     {
+        if (argc > 1 && std::atof (argv[1]) != fs) continue;
         ChoirParams none; none.voices = 1; none.pitch = none.timing = none.character = none.vibrato = none.width = none.room = 0; none.lead = 0;
         for (double hz : { 82.0, 220.0, 740.0 })
         {
@@ -71,6 +72,20 @@ int main()
         const auto c = run (x, fs, group, 512); double mid = 0; int m = 0;
         for (double t = 0.6; t < 1.4; t += 0.1) { mid += 1200 * std::log2 (pitchOf (c.L, (size_t) (fs * t), fs, 220) / 220); ++m; }
         check (std::abs (mid / m) < 7, "the group is in tune (cents)", mid / m, fs);
+
+        // sung A3 in C major: fifth above = E4, third above = C4, third below = F3
+        const int semis[5] = { 12, 7, 3, -4, -12 };
+        for (size_t i = 0; i < 5; ++i)
+        {
+            ChoirParams h = none; h.mode = ChoirMode::harmony; h.parts[i] = { 1, 1.0f, 0.0f };
+            const double want = 220 * std::pow (2.0, semis[i] / 12.0), cents = 1200 * std::log2 (pitchOf (run (x, fs, h, 512).L, (size_t) (fs * 0.9), fs, want) / want);
+            check (std::abs (cents) < 4, "harmony lands on the note (cents)", cents, fs);
+        }
+        ChoirParams gang = full; gang.mode = ChoirMode::shout; gang.lead = 0; gang.grit = 1;
+        const auto s1 = run (x, fs, gang, 64), s2 = run (x, fs, gang, 1000); double sd = 0;
+        for (size_t i = 0; i < x.size(); ++i) sd = std::max (sd, (double) std::abs (s1.L[i] - s2.L[i]));
+        const double sl = rms (s1.L, (size_t) (fs * 0.5), (size_t) (fs * 1.4)) / in;
+        check (sd == 0 && sl > 0.4 && sl < 2.5, "shout: level, any block size", sl, fs);
 
         auto bad = x; bad[5000] = std::numeric_limits<float>::quiet_NaN(); bad[6000] = std::numeric_limits<float>::infinity();
         const auto n = run (bad, fs, full, 512); bool fin = true; for (float v : n.L) fin = fin && std::isfinite (v);

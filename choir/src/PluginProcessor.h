@@ -31,14 +31,14 @@ public:
     void getStateInformation (juce::MemoryBlock&) override;
     void setStateInformation (const void*, int) override;
 
-    float value (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
+    float value (juce::StringRef id) const { return apvts.getRawParameterValue (id)->load(); }
+    ChoirParams currentParams() const;      // also used to draw the singers
 
     juce::AudioProcessorValueTreeState apvts;
     std::atomic<float> level { 0.0f };          // output peak for the picture
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout layout();
-    ChoirParams currentParams() const;
     ChoirEngine engine;
     juce::AudioBuffer<float> work;
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> outGain;

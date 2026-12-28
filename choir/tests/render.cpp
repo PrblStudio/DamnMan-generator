@@ -32,6 +32,8 @@ int main (int argc, char** argv)
     p.voices = (int) get ("voices", 12); p.pitch = get ("pitch", p.pitch); p.timing = get ("timing", p.timing); p.character = get ("character", p.character);
     p.vibrato = get ("vibrato", p.vibrato); p.width = get ("width", p.width); p.room = get ("room", p.room); p.consonants = get ("consonants", p.consonants);
     p.lead = get ("lead", p.lead); p.choir = get ("choir", 1); p.octaves = (int) get ("octaves", 0);
+    p.mode = (ChoirMode) (int) get ("mode", 0); p.grit = get ("grit", p.grit); p.key = (int) get ("key", 0); p.minorKey = get ("minor", 0) > 0;
+    for (int i = 0; i < 5; ++i) { const auto k = std::to_string (i); p.parts[(size_t) i] = { (int) get (("n" + k).c_str(), 0), get (("l" + k).c_str(), 0.5f), get (("p" + k).c_str(), 0) }; }
     static ChoirEngine e; e.prepare (sr); e.setParams (p);
     const auto lat = (size_t) e.latencySamples(), n0 = L.size(), n = n0 + lat + (size_t) sr; L.resize (n); R.resize (n);
     const auto t0 = std::chrono::steady_clock::now();

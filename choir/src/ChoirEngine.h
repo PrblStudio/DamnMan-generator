@@ -19,8 +19,13 @@
 #include <cstdint>
 #include <vector>
 
+enum class ChoirMode { choir, shout, harmony };
+
+struct HarmonyPart { int singers = 0; float level = 0.5f, pan = 0; };   // pan -1 .. 1
+
 struct ChoirParams
 {
+    ChoirMode mode   = ChoirMode::choir;
     int   voices     = 12;      // 2 .. 32
     float pitch      = 0.45f;   // 0 .. 1  tuning differences and drift
     float timing     = 0.45f;   // 0 .. 1  early / late entries
@@ -31,13 +36,17 @@ struct ChoirParams
     float consonants = 0.45f;   // 0 .. 1  how many of the singers pronounce s / t / k fully
     float lead       = 0.35f;   // linear gain of the untouched input
     float choir      = 1.0f;    // linear gain of the singers
-    int   octaves    = 0;       // 0 unison, 1 + octave below, 2 + octave above, 3 both
+    int   octaves    = 0;       // choir only: 0 unison, 1 + octave below, 2 + octave above, 3 both
+    float grit       = 0.5f;    // shout only: 0 .. 1  drive and rasp
+    int   key        = 0;       // harmony only: 0 = C .. 11 = B
+    bool  minorKey   = false;
+    std::array<HarmonyPart, 5> parts {};   // octave above, fifth above, third above, third below, octave below
 };
 
 class ChoirEngine
 {
 public:
-    static constexpr int kMaxVoices = 32;
+    static constexpr int kMaxVoices = 32, kParts = 5, kPartSingers = 6;
 
     void prepare (double sampleRate)
     {
@@ -67,6 +76,8 @@ public:
         latency = (int) std::lround (fs * kLatencySec) + kChunk;
         for (int i = 0; i <= kWin; ++i) window[(size_t) i] = (float) (0.5 + 0.5 * std::cos (kPi * i / kWin));
         reverb.prepare (fs);
+        slowUp = 1 - (float) std::exp (-1 / (0.004 * fs)); slowDown = 1 - (float) std::exp (-1 / (0.09 * fs));
+        raspStep = (float) (75.0 / fs); raspK = 1 - (float) std::exp (-2 * kPi * 160 / fs); presK = 1 - (float) std::exp (-2 * kPi * 1800 / fs);
         seedVoices();
         reset();
     }
@@ -85,6 +96,7 @@ public:
             std::fill (v.ring.begin(), v.ring.end(), 0.0f);
             v.next = 0; v.prevS = tu; v.gain = 0; v.delay = 0; v.lastMark = 0; v.phrase = -1; v.voicedTime = 0; v.lp = 0; v.active = false;
             v.noteDetune = v.noteFormant = 0; v.noteLevel = 1; v.unvoicedTime = 1; v.env = v.pulse = v.n1 = v.n2 = v.n3 = 0; v.airGate = 0; v.sounding = false; v.period = 0;
+            v.degree = -1000; v.interval = 0; v.fresh = true; v.slowEnv = v.rasp = v.raspTo = v.raspPos = v.pres = 0;
         }
         infoMidi = 0; infoVoiced = false;
     }
@@ -93,8 +105,13 @@ public:
     void setParams (const ChoirParams& p) { prm = p; prm.voices = std::clamp (p.voices, 1, kMaxVoices); }
 
     // for the UI
-    struct Look { float pan, depth, semis; };
-    Look look (int v) const { const auto& s = voice[(size_t) v]; return { s.pan, s.depth, (float) octaveOf (v) }; }
+    struct Look { bool on; float pan, depth; int part; };    // part: -1 unison, else index into ChoirParams::parts
+    Look look (int v) const
+    {
+        const auto& s = voice[(size_t) v]; const Role ro = roleOf (v);
+        const int o = octaveOf (v);
+        return { ro.level > 0, ro.pan, s.depth, prm.mode == ChoirMode::harmony ? ro.part : o > 0 ? 0 : o < 0 ? 4 : -1 };
+    }
     float infoMidi = 0; bool infoVoiced = false;
 
     /** In-place stereo processing. L and R may hold the same mono signal. Independent of the host's block size. */
@@ -112,7 +129,7 @@ public:
 private:
     static constexpr double kPi = 3.14159265358979323846;
     static constexpr double kFMin = 65.0, kFMax = 1100.0, kLatencySec = 0.140;
-    static constexpr int kChunk = 64, kWin = 2048, kFrames = 256, kMarks = 2048;
+    static constexpr int kChunk = 64, kWin = 2048, kFrames = 256, kMarks = 2048, kMatch = 160;
 
     struct Biquad
     {
@@ -150,6 +167,8 @@ private:
         float scoop = 0, gain = 0, lp = 0;
         float noteDetune = 0, noteFormant = 0, noteLevel = 1;   // redrawn on every sung syllable
         double unvoicedTime = 1; float env = 0, pulse = 0, n1 = 0, n2 = 0, n3 = 0; float airGate = 0; bool sounding = false; double period = 0; Rng airRng;
+        int degree = -1000; double interval = 0, src = 0; bool fresh = true;     // harmony note; shout read position
+        float panNow = 0, slowEnv = 0, rasp = 0, raspTo = 0, raspPos = 0, pres = 0;
         int64_t lastMark = 0; int phrase = -1; bool active = false;
     };
 
@@ -234,9 +253,49 @@ private:
     }
     int octaveOf (int v) const
     {
+        if (prm.mode != ChoirMode::choir) return 0;
         if (v % 3 == 1 && (prm.octaves & 1)) return -12;
         if (v % 3 == 2 && (prm.octaves & 2)) return 12;
         return 0;
+    }
+
+    struct Role { int part; float level, pan; };
+    /** What singer v does in the current mode. Level 0 means the singer is silent. */
+    Role roleOf (int v) const
+    {
+        const auto& s = voice[(size_t) v];
+        const float back = std::pow (10.0f, -(1.0f + 5.0f * prm.room) * s.depth / 20.0f);
+        if (prm.mode == ChoirMode::harmony)
+        {
+            const int part = v / kPartSingers;
+            if (part >= kParts) return { 0, 0, 0 };
+            const auto& h = prm.parts[(size_t) part];
+            if (v % kPartSingers >= h.singers) return { part, 0, 0 };
+            // a lone singer stands exactly where the part is placed, several spread around it
+            const float pan = std::clamp (h.pan + (h.singers > 1 ? s.pan * prm.width * 0.45f : 0.0f), -1.0f, 1.0f);
+            return { part, back * h.level / std::sqrt ((float) h.singers), pan };
+        }
+        const int o = octaveOf (v);
+        return { -1, v < prm.voices ? back * (o > 0 ? 0.56f : o < 0 ? 0.89f : 1.0f) : 0.0f, s.pan * prm.width };
+    }
+
+    /** Semitones from the sung note to the same singer's harmony note, staying inside the key. */
+    int harmonyInterval (Voice& v, int part, double midi) const
+    {
+        if (part == 0) return 12;
+        if (part == 4) return -12;
+        static constexpr int maj[7] = { 0, 2, 4, 5, 7, 9, 11 }, mnr[7] = { 0, 2, 3, 5, 7, 8, 10 };
+        const int* deg = prm.minorKey ? mnr : maj;
+        auto note = [&] (int d) { const int o = (int) std::floor (d / 7.0); return prm.key + 12 * o + deg[d - 7 * o]; };   // d counts scale steps
+        int best = 0; double bd = 1e9; const int from = 7 * (int) std::floor ((midi - prm.key) / 12.0) - 1;
+        for (int d = from; d <= from + 9; ++d)
+        {
+            // the note being held gets a head start, so vibrato does not make the harmony flip
+            const double e = std::abs (note (d) - midi) - (d == v.degree ? 0.35 : 0.0);
+            if (e < bd) { bd = e; best = d; }
+        }
+        v.degree = best;
+        return note (best + (part == 1 ? 4 : part == 2 ? 2 : -2)) - note (best);
     }
 
     // ---------------------------------------------------------------- analysis
@@ -413,10 +472,61 @@ private:
         return n > 0 ? sum / n : midi;
     }
 
+    void newPhrase (Voice& v, double early, double late)
+    {
+        if (v.phrase == phrase) return;      // after a pause: a slightly different reaction time and attack
+        v.phrase = phrase;
+        const float x = 0.55f * v.late + 0.75f * v.rng.tri();
+        v.delayTarget = (x < 0 ? x * early : x * late) * fs;
+        v.scoop = v.rng.bi() - 0.35f;
+        v.noteFormant = v.rng.bi(); v.noteLevel = std::pow (10.0f, 2.0f * v.rng.bi() * prm.character / 20.0f);
+    }
+
+    /** Shouts: pitch tracking cannot be trusted, so every singer is a resampled take (bigger or smaller body, which moves
+        pitch and formants together) kept in time by WSOLA: each grain is taken where it best continues the last one. */
+    void shoutVoice (int index, double until)
+    {
+        auto& v = voice[(size_t) index];
+        const double S = 0.015 * fs, reach = 0.0075 * fs;
+        while (v.next < until)
+        {
+            newPhrase (v, 0.030, 0.170);
+            const double tSec = v.next / fs;
+            const double aim = std::clamp (v.delayTarget * prm.timing + prm.timing * 0.022 * fs * std::sin (2 * kPi * (v.r2 * tSec + v.p3)), -0.030 * fs, 0.180 * fs);
+            v.delay += std::clamp (aim - v.delay, -S * (silentFor > 0 ? 0.6 : 0.06), S * (silentFor > 0 ? 0.6 : 0.06));
+            const double bend = 0.35 * std::sin (2 * kPi * (v.r1 * 3 * tSec + v.p1));
+            const double rate = std::pow (2.0, prm.character * (v.formant * 3.6 + 0.8 * v.noteFormant + bend) / 12.0);
+            const double ts = v.next - latency - v.delay;
+            double at = ts;
+            if (! v.fresh)
+            {
+                const double len = S * rate; const int step = std::max (1, (int) (fs / 8000.0)), pts = std::min (kMatch, (int) (len / step));
+                std::array<float, kMatch> want; const auto p0 = (int64_t) v.src, q0 = (int64_t) (ts - len);
+                float power = 0;
+                for (int k = 0; k < pts; ++k) { const float y = lowAt (p0 + k * step); want[(size_t) k] = y; power += y * y; }
+                auto score = [&] (int d)
+                {
+                    float xy = 0, yy = 1e-9f;
+                    for (int k = 0; k < pts; ++k) { const float y = lowAt (q0 + d + k * step); xy += want[(size_t) k] * y; yy += y * y; }
+                    return xy / std::sqrt (yy);
+                };
+                // the search signal stops at 4.5 kHz, so a coarse pass cannot step over the best match
+                const int r = (int) reach, coarse = std::max (1, (int) (fs / 12000.0)); int bd = 0; float best = -1e9f;
+                if (power > 1e-8f)      // nothing to line up in silence
+                for (int d = -r; d <= r; d += coarse) { const float q = score (d); if (q > best) { best = q; bd = d; } }
+                if (power > 1e-8f) for (int d = bd - coarse + 1, e = bd + coarse; d < e; ++d) { const float q = score (d); if (q > best) { best = q; bd = d; } }
+                if (power > 1e-8f) at = ts + bd + (v.src - std::floor (v.src)) - ((ts - len) - std::floor (ts - len));
+            }
+            addGrain (v, v.next, at, rate, S, S, v.noteLevel);
+            v.fresh = false; v.src = at; v.prevS = S; v.next += S; v.sounding = infoVoiced; v.period = 0;
+        }
+    }
+
     void singVoice (int index, double until)
     {
         auto& v = voice[(size_t) index];
-        const int oct = octaveOf (index);
+        const int part = prm.mode == ChoirMode::harmony ? index / kPartSingers : -1;
+        const int oct = part >= 0 ? (part == 0 ? 12 : part == 4 ? -12 : 0) : octaveOf (index);
         const double formantBase = std::pow (2.0, (v.formant * 4.2 * prm.character + (oct < 0 ? -1.6 : oct > 0 ? 1.4 : 0.0)) / 12.0);
         // consonants: the first few singers keep them, the rest hold back, so 16 "s" do not turn into a wash
         const float cut = std::clamp ((prm.consonants * 1.15f - v.consonant) * 6.0f + 0.5f, 0.0f, 1.0f);
@@ -425,13 +535,7 @@ private:
         while (v.next < until)
         {
             const double tSec = v.next / fs;
-            if (v.phrase != phrase)      // new entry after a pause: a slightly different reaction time and attack
-            {
-                v.phrase = phrase;
-                const float x = 0.55f * v.late + 0.75f * v.rng.tri();
-                v.delayTarget = (x < 0 ? x * 0.030 : x * 0.075) * fs;
-                v.scoop = v.rng.bi() - 0.35f;
-            }
+            newPhrase (v, 0.030, 0.075);
             const double aim = std::clamp (v.delayTarget * prm.timing + prm.timing * 0.005 * fs * std::sin (2 * kPi * (v.r3 * tSec + v.p3)), -0.030 * fs, 0.080 * fs);
             const double slew = v.prevS * (v.voicedTime > 0 ? 0.04 : 0.5);
             v.delay += std::clamp (aim - v.delay, -slew, slew);
@@ -442,20 +546,29 @@ private:
             if (m.voiced && v.unvoicedTime > 0.045)      // a new syllable: nobody repeats the last one exactly
             {
                 v.noteDetune = v.rng.tri(); v.noteFormant = v.rng.bi(); v.noteLevel = std::pow (10.0f, 1.5f * v.rng.bi() * prm.character / 20.0f);
-                if (v.scoop == 0) v.scoop = 0.6f * (v.rng.bi() - 0.35f);
+                if (std::abs (v.scoop) < 1e-9f) v.scoop = 0.6f * (v.rng.bi() - 0.35f);
             }
             const double formant = formantBase * (1 + 0.012 * v.noteFormant * prm.character);
             if (m.voiced)
             {
                 v.unvoicedTime = 0;
                 v.voicedTime += v.prevS / fs;
-                double midi = m.midi + (steadyMidi (m.pos, m.midi) - m.midi) * v.flat * std::min (1.0f, 0.4f + prm.character);
+                const double steady = steadyMidi (m.pos, m.midi);
+                double midi = m.midi + (steady - m.midi) * v.flat * std::min (1.0f, 0.4f + prm.character);
                 const double drift = 0.6 * std::sin (2 * kPi * (v.r1 * tSec + v.p1)) + 0.4 * std::sin (2 * kPi * (v.r2 * tSec + v.p2));
                 double cents = prm.pitch * (v.detune * 34.0 + v.noteDetune * 12.0 + drift * 16.0 + v.scoop * 45.0 * std::exp (-v.voicedTime / 0.09));
                 v.vibPhase += v.vibRate * (1 + 0.06 * drift) * v.prevS / fs; v.vibPhase -= std::floor (v.vibPhase);
                 const double ramp = std::clamp ((v.voicedTime - 0.18) / 0.45, 0.0, 1.0);
                 cents += prm.vibrato * v.vibDepth * 60.0 * ramp * std::sin (2 * kPi * v.vibPhase);
-                S = fs / hz (midi + cents / 100.0 + oct);
+                if (part >= 0)
+                {
+                    const double to = harmonyInterval (v, part, steady);
+                    if (v.voicedTime < 0.02) v.interval = to;
+                    v.interval += (to - v.interval) * (1 - std::exp (-v.prevS / (0.022 * fs)));
+                    midi += v.interval;
+                }
+                else midi += oct;
+                S = fs / hz (midi + cents / 100.0);
                 v.period = S;
                 rate = formant; g = v.noteLevel;
                 // one source period on each side; never longer than the grain spacing, so windows always sum to one
@@ -487,6 +600,21 @@ private:
         v.lastMark = i; return get (i);
     }
 
+    /** Shout tone: drive that follows the voice's own level, a throat rasp (uneven 50-110 Hz flutter) and upper-mid bite. */
+    float roughen (Voice& v, float x) const
+    {
+        const float a = std::abs (x), g = prm.grit * (0.6f + 0.4f * v.breath);
+        v.slowEnv += (a > v.slowEnv ? slowUp : slowDown) * (a - v.slowEnv) + 1e-20f;
+        v.raspPos -= raspStep;
+        if (v.raspPos <= 0) { v.raspPos = 0.5f + 0.7f * v.airRng.uni(); v.raspTo = v.airRng.uni(); }
+        v.rasp += raspK * (v.raspTo - v.rasp);
+        const float ref = v.slowEnv * 1.6f + 1e-6f, drive = 1 + 5 * g;
+        float y = ref * std::tanh (x / ref * drive) / std::pow (drive, 0.62f);
+        y = (x + (y - x) * std::min (1.0f, g * 1.6f)) * (1 - 0.75f * g * v.rasp) * (1 + 0.35f * g);
+        v.pres += presK * (y - v.pres);
+        return y + (y - v.pres) * 0.7f * g;
+    }
+
     void render()      // produces the next kChunk output samples
     {
         outTime = w;
@@ -499,16 +627,15 @@ private:
         outL.fill (0); outR.fill (0);
         std::array<float, kChunk> send {};
         const double until = (double) (outTime + kChunk) + hMax;
-        double power = 0; std::array<float, kMaxVoices> target {};
+        double power = 0; std::array<float, kMaxVoices> target {}; std::array<Role, kMaxVoices> roles {};
         for (int i = 0; i < kMaxVoices; ++i)
         {
-            const auto& v = voice[(size_t) i];
-            if (i >= prm.voices) continue;
-            const int o = octaveOf (i);
-            float t = std::pow (10.0f, (-(1.0f + 5.0f * prm.room) * v.depth + (o > 0 ? -5.0f : o < 0 ? -1.0f : 0.0f)) / 20.0f);
-            target[(size_t) i] = t; power += (double) t * t;
+            roles[(size_t) i] = roleOf (i);
+            const float t = roles[(size_t) i].level; target[(size_t) i] = t; power += (double) t * t;
         }
-        const float norm = power > 0 ? (float) (1.0 / std::sqrt (power)) : 0.0f, kg = 1.0f - (float) std::exp (-(double) kChunk / (0.04 * fs));
+        // harmony parts are set against the lead one by one, so adding a part must not turn the others down
+        const float norm = prm.mode == ChoirMode::harmony ? 1.0f : power > 0 ? (float) (1.0 / std::sqrt (power)) : 0.0f, kg = 1.0f - (float) std::exp (-(double) kChunk / (0.04 * fs));
+        const bool shout = prm.mode == ChoirMode::shout;
         const float sendAmt = 0.10f + 0.35f * prm.room;
         for (int i = 0; i < kMaxVoices; ++i)
         {
@@ -519,10 +646,11 @@ private:
                 if (v.active) { v.active = false; v.gain = 0; std::fill (v.ring.begin(), v.ring.end(), 0.0f); }
                 continue;
             }
-            if (! v.active) { v.active = true; v.next = (double) outTime + 1; v.prevS = tu; v.lastMark = nMarks - 1; v.voicedTime = 0; v.phrase = -1; }
-            singVoice (i, until);
+            if (! v.active) { v.active = true; v.next = (double) outTime + 1; v.prevS = tu; v.lastMark = nMarks - 1; v.voicedTime = 0; v.phrase = -1; v.fresh = true; v.panNow = roles[(size_t) i].pan; }
+            if (shout) shoutVoice (i, until); else { v.fresh = true; singVoice (i, until); }
             const float g0 = v.gain; v.gain += (want - v.gain) * kg; const float dg = (v.gain - g0) / kChunk;
-            const float a = (float) ((v.pan * prm.width + 1) * kPi / 4), gl = std::cos (a) * 1.41421356f, gr = std::sin (a) * 1.41421356f;
+            if (want > 0) v.panNow += (roles[(size_t) i].pan - v.panNow) * kg;
+            const float a = (float) ((v.panNow + 1) * kPi / 4), gl = std::cos (a) * 1.41421356f, gr = std::sin (a) * 1.41421356f;
             // tone: brighter or darker singers, and air absorption for the ones at the back
             const float shelf = std::pow (10.0f, (v.tilt * 4.0f * prm.character - v.depth * (1.5f + 6.0f * prm.room)) / 20.0f);
             const float k = 1.0f - (float) std::exp (-2 * kPi * 2600.0 / fs), sd = sendAmt * (0.4f + 0.6f * v.depth);
@@ -540,12 +668,13 @@ private:
                 const float w0 = v.airRng.bi(); v.n1 += kh * (w0 - v.n1); v.n2 += kh * (w0 - v.n1 - v.n2); v.n3 += kt * (w0 - v.n1 - v.n2 - v.n3);
                 const float puff = 0.55f + 0.9f * v.pulse * (1 - v.pulse) * 4 * 0.5f;       // louder while the vocal folds are open
                 x += v.n3 * 1.9f * puff * air * v.airGate * std::sqrt (v.env) * airScale;
+                if (shout) x = roughen (v, x);
                 v.lp += k * (x - v.lp) + 1e-20f;
                 const float y = (v.lp + (x - v.lp) * shelf) * (g0 + dg * (float) n);
                 outL[(size_t) n] += y * gl; outR[(size_t) n] += y * gr; send[(size_t) n] += y * sd;
             }
         }
-        reverb.setTime (0.7f + 2.3f * prm.room);
+        reverb.setTime (shout ? 0.3f + 1.1f * prm.room : 0.7f + 2.3f * prm.room);      // shouts: a room, not a hall
         const float wet = 0.58f * std::sqrt (prm.room);      // a held note builds up to about the direct level at most
         for (int n = 0; n < kChunk; ++n)
         {
@@ -565,4 +694,5 @@ private:
     std::array<Frame, kFrames> frames {}; Frame raw[2]; std::array<Mark, kMarks> marks {};
     std::array<float, kWin + 1> window {}; std::array<float, kChunk> outL {}, outR {};
     std::array<Voice, kMaxVoices> voice; Biquad lp1, lp2; Reverb reverb;
+    float slowUp = 0, slowDown = 0, raspStep = 0, raspK = 0, presK = 0;
 };

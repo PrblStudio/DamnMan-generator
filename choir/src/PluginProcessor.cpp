@@ -27,6 +27,23 @@ juce::AudioProcessorValueTreeState::ParameterLayout SardineProcessor::layout()
     l.add (std::make_unique<AudioParameterFloat> (ParameterID { "output", 1 }, "Output", NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f,
                                                   AudioParameterFloatAttributes().withLabel ("dB")));
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "bypass", 1 }, "Bypass", false));
+
+    // since 0.3.0. "Unison" is first, so projects saved with older versions sound the same
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "mode", 1 }, "Mode", StringArray { "Unison", "Shout", "Harmony" }, 0));
+    percent ("grit", "Shout Grit", d.grit);
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "key", 1 }, "Key", StringArray { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, 0));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "scale", 1 }, "Scale", StringArray { "Major", "Minor" }, 0));
+    const char* names[] = { "Octave Up", "Fifth Up", "Third Up", "Third Down", "Octave Down" };
+    const int singers[] = { 0, 0, 2, 2, 0 };
+    const float pans[] = { 0, 35, -45, 45, 0 };
+    for (int i = 0; i < ChoirEngine::kParts; ++i)
+    {
+        const String n (i + 1), name (names[i]);
+        l.add (std::make_unique<AudioParameterInt> (ParameterID { "singers" + n, 1 }, name + " Singers", 0, ChoirEngine::kPartSingers, singers[i]));
+        l.add (std::make_unique<AudioParameterFloat> (ParameterID { "level" + n, 1 }, name + " Level", NormalisableRange<float> (-30.0f, 6.0f, 0.1f), -6.0f,
+                                                      AudioParameterFloatAttributes().withLabel ("dB")));
+        l.add (std::make_unique<AudioParameterFloat> (ParameterID { "pan" + n, 1 }, name + " Pan", NormalisableRange<float> (-100.0f, 100.0f, 1.0f), pans[i]));
+    }
     return l;
 }
 
@@ -51,6 +68,15 @@ ChoirParams SardineProcessor::currentParams() const
     p.width = value ("width") / 100; p.room = value ("room") / 100;
     p.octaves = (int) value ("octaves");
     p.lead = juce::Decibels::decibelsToGain (value ("lead"), -39.9f);
+    p.mode = (ChoirMode) (int) value ("mode");
+    p.grit = value ("grit") / 100;
+    p.key = (int) value ("key"); p.minorKey = value ("scale") > 0.5f;
+    for (int i = 0; i < ChoirEngine::kParts; ++i)
+    {
+        static const juce::String ids[3][ChoirEngine::kParts] = { { "singers1", "singers2", "singers3", "singers4", "singers5" },
+            { "level1", "level2", "level3", "level4", "level5" }, { "pan1", "pan2", "pan3", "pan4", "pan5" } };   // built once: no strings on the audio thread
+        p.parts[(size_t) i] = { (int) value (ids[0][i]), juce::Decibels::decibelsToGain (value (ids[1][i])), value (ids[2][i]) / 100 };
+    }
     // bypass still runs through the engine's delay, so the track stays in time with the others
     if (value ("bypass") > 0.5f) { p.choir = 0; p.lead = 1; }
     return p;

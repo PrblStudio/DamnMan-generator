@@ -6,7 +6,10 @@
 //      (a fixed 5 ms grid where the voice has no pitch: breaths, s, t, k ...).
 //   2. Every singer re-sings the same marks with TD-PSOLA. The spacing of the grains sets the pitch and
 //      the playback speed inside a grain sets the formants, so the two are independent.
-//   3. Every singer has its own tuning, drift, vibrato, timing, formants, tone, distance and position.
+//   3. Every singer has its own tuning, drift, vibrato, timing, formants, tone, breath, distance and position,
+//      and sings each syllable slightly differently.
+// The ideas of mirrored voice pairs, fresh variation on each onset and separate breath noise per singer come from
+// studying PitchLab (github.com/NicolasGoeddel/PitchLab). No code was taken from it.
 //
 // Mono analysis, stereo output. No allocation in process(). No JUCE dependency, so it can be tested alone.
 #pragma once
@@ -81,6 +84,7 @@ public:
         {
             std::fill (v.ring.begin(), v.ring.end(), 0.0f);
             v.next = 0; v.prevS = tu; v.gain = 0; v.delay = 0; v.lastMark = 0; v.phrase = -1; v.voicedTime = 0; v.lp = 0; v.active = false;
+            v.noteDetune = v.noteFormant = 0; v.noteLevel = 1; v.unvoicedTime = 1; v.env = v.pulse = v.n1 = v.n2 = v.n3 = 0; v.airGate = 0; v.sounding = false; v.period = 0;
         }
         infoMidi = 0; infoVoiced = false;
     }
@@ -138,11 +142,14 @@ private:
         Rng rng;
         // fixed personality
         float detune = 0, formant = 0, tilt = 0, pan = 0, depth = 0, late = 0, flat = 0, vibRate = 5, vibDepth = 0, consonant = 0;
+        float breath = 0;
         double r1 = 0, r2 = 0, r3 = 0, p1 = 0, p2 = 0, p3 = 0, vibPhase = 0;
         // running state
         std::vector<float> ring;
         double next = 0, prevS = 0, delay = 0, delayTarget = 0, voicedTime = 0;
         float scoop = 0, gain = 0, lp = 0;
+        float noteDetune = 0, noteFormant = 0, noteLevel = 1;   // redrawn on every sung syllable
+        double unvoicedTime = 1; float env = 0, pulse = 0, n1 = 0, n2 = 0, n3 = 0; float airGate = 0; bool sounding = false; double period = 0; Rng airRng;
         int64_t lastMark = 0; int phrase = -1; bool active = false;
     };
 
@@ -201,16 +208,21 @@ private:
         {
             auto& v = voice[(size_t) i];
             v.rng.s = 0x9E3779B9u * (uint32_t) (i + 1) ^ 0x5bd1e995u;
+            v.airRng.s = v.rng.s ^ 0xA5A55A5Au;
             for (int k = 0; k < 8; ++k) v.rng.uni();
             // golden-ratio sequences spread any number of singers evenly without moving the ones already there
             // left and right come in pairs at a similar distance, so neither side ends up nearer
             const int pair = i / 2;
-            const double g1 = std::fmod (0.8 + pair * 0.7548776662, 1.0), g2 = std::fmod (0.15 + pair * 0.5698402910 + (i & 1) * 0.08, 1.0), g3 = std::fmod (0.35 + i * 0.6180339887, 1.0);
+            const double g1 = std::fmod (0.8 + pair * 0.7548776662, 1.0), g2 = std::fmod (0.15 + pair * 0.5698402910 + (i & 1) * 0.08, 1.0);
             v.pan = (float) std::pow (g1, 0.6) * ((i & 1) ? 1.0f : -1.0f);   // more singers towards the sides
             v.depth = (float) g2;
-            v.formant = (float) (2 * g3 - 1);
             v.detune = v.rng.tri();
             v.tilt = v.rng.bi();
+            // the second singer of a pair mirrors the first, so the group as a whole is neither sharp nor flat, bright nor dark
+            const double gp = std::fmod (0.35 + pair * 0.6180339887, 1.0);
+            v.formant = (float) (2 * gp - 1);
+            if (i & 1) { const auto& m = voice[(size_t) (i - 1)]; v.formant = -m.formant; v.detune = -m.detune; v.tilt = -m.tilt; }
+            v.breath = 0.35f + 0.65f * std::clamp (0.5f - 0.35f * v.tilt + 0.3f * v.rng.bi(), 0.0f, 1.0f);   // darker voices are airier
             v.late = v.rng.tri();
             v.flat = 0.35f + 0.5f * v.rng.uni();
             v.vibRate = 4.7f + 1.5f * v.rng.uni();
@@ -405,7 +417,7 @@ private:
     {
         auto& v = voice[(size_t) index];
         const int oct = octaveOf (index);
-        const double formant = std::pow (2.0, (v.formant * 4.2 * prm.character + (oct < 0 ? -1.6 : oct > 0 ? 1.4 : 0.0)) / 12.0);
+        const double formantBase = std::pow (2.0, (v.formant * 4.2 * prm.character + (oct < 0 ? -1.6 : oct > 0 ? 1.4 : 0.0)) / 12.0);
         // consonants: the first few singers keep them, the rest hold back, so 16 "s" do not turn into a wash
         const float cut = std::clamp ((prm.consonants * 1.15f - v.consonant) * 6.0f + 0.5f, 0.0f, 1.0f);
         const float consGain = 0.12f + 0.88f * cut;
@@ -427,25 +439,34 @@ private:
             const double ts = v.next - latency - v.delay;
             const Mark& m = pick (v, ts);
             double S, rate, hl, hr; float g = 1;
+            if (m.voiced && v.unvoicedTime > 0.045)      // a new syllable: nobody repeats the last one exactly
+            {
+                v.noteDetune = v.rng.tri(); v.noteFormant = v.rng.bi(); v.noteLevel = std::pow (10.0f, 1.5f * v.rng.bi() * prm.character / 20.0f);
+                if (v.scoop == 0) v.scoop = 0.6f * (v.rng.bi() - 0.35f);
+            }
+            const double formant = formantBase * (1 + 0.012 * v.noteFormant * prm.character);
             if (m.voiced)
             {
+                v.unvoicedTime = 0;
                 v.voicedTime += v.prevS / fs;
                 double midi = m.midi + (steadyMidi (m.pos, m.midi) - m.midi) * v.flat * std::min (1.0f, 0.4f + prm.character);
                 const double drift = 0.6 * std::sin (2 * kPi * (v.r1 * tSec + v.p1)) + 0.4 * std::sin (2 * kPi * (v.r2 * tSec + v.p2));
-                double cents = prm.pitch * (v.detune * 34.0 + drift * 16.0 + v.scoop * 45.0 * std::exp (-v.voicedTime / 0.09));
+                double cents = prm.pitch * (v.detune * 34.0 + v.noteDetune * 12.0 + drift * 16.0 + v.scoop * 45.0 * std::exp (-v.voicedTime / 0.09));
                 v.vibPhase += v.vibRate * (1 + 0.06 * drift) * v.prevS / fs; v.vibPhase -= std::floor (v.vibPhase);
                 const double ramp = std::clamp ((v.voicedTime - 0.18) / 0.45, 0.0, 1.0);
                 cents += prm.vibrato * v.vibDepth * 60.0 * ramp * std::sin (2 * kPi * v.vibPhase);
                 S = fs / hz (midi + cents / 100.0 + oct);
-                rate = formant;
+                v.period = S;
+                rate = formant; g = v.noteLevel;
                 // one source period on each side; never longer than the grain spacing, so windows always sum to one
                 const double H = m.T / rate;
-                if (S < 0.75 * H) { hl = hr = H; g = (float) std::sqrt (S / H); }
+                if (S < 0.75 * H) { hl = hr = H; g *= (float) std::sqrt (S / H); }
                 else              { hl = std::min (v.prevS, H); hr = std::min (S, H); }
             }
             else
             {
-                if (v.voicedTime > 0) v.voicedTime = 0;
+                v.unvoicedTime += v.prevS / fs;
+                if (v.unvoicedTime > 0.045 && v.voicedTime > 0) { v.voicedTime = 0; v.scoop = 0; }
                 S = tu * (1.0 + 0.25 * v.rng.bi());
                 rate = 1 + (formant - 1) * 0.5;
                 hl = v.prevS; hr = S; g = consGain;
@@ -453,7 +474,7 @@ private:
             hl = std::clamp (hl, 4.0, hMax); hr = std::clamp (hr, 4.0, hMax);
             const double src = m.voiced ? m.pos : ts + 0.0015 * fs * v.rng.bi() * prm.timing * 2;
             addGrain (v, v.next, src, rate, hl, hr, g);
-            v.prevS = S; v.next += S;
+            v.prevS = S; v.next += S; v.sounding = m.voiced;
         }
     }
 
@@ -505,9 +526,20 @@ private:
             // tone: brighter or darker singers, and air absorption for the ones at the back
             const float shelf = std::pow (10.0f, (v.tilt * 4.0f * prm.character - v.depth * (1.5f + 6.0f * prm.room)) / 20.0f);
             const float k = 1.0f - (float) std::exp (-2 * kPi * 2600.0 / fs), sd = sendAmt * (0.4f + 0.6f * v.depth);
+            // air: every singer breathes their own noise. Copies that share one breath give themselves away
+            const float airScale = (float) std::sqrt (fs / 48000.0);
+            const float air = prm.character * v.breath * 0.055f * (float) std::pow (prm.voices, -0.1), ke = 1.0f - (float) std::exp (-1.0 / (0.012 * fs));
+            const float kh = 1.0f - (float) std::exp (-2 * kPi * 2200.0 / fs), kt = 1.0f - (float) std::exp (-2 * kPi * 6500.0 / fs), kv = v.sounding ? 1.0f : 0.0f;
+            const float step = v.period > 1 ? (float) (1.0 / v.period) : 0.0f, kp = 1.0f - (float) std::exp (-1.0 / (0.010 * fs));
             for (int n = 0; n < kChunk; ++n)
             {
-                float& cell = v.ring[(size_t) ((outTime + n) & outMask)]; const float x = cell; cell = 0;
+                float& cell = v.ring[(size_t) ((outTime + n) & outMask)]; float x = cell; cell = 0;
+                v.env += ke * (x * x - v.env) + 1e-20f;
+                v.airGate += kp * (kv - v.airGate);
+                v.pulse += step; if (v.pulse >= 1) v.pulse -= 1;
+                const float w0 = v.airRng.bi(); v.n1 += kh * (w0 - v.n1); v.n2 += kh * (w0 - v.n1 - v.n2); v.n3 += kt * (w0 - v.n1 - v.n2 - v.n3);
+                const float puff = 0.55f + 0.9f * v.pulse * (1 - v.pulse) * 4 * 0.5f;       // louder while the vocal folds are open
+                x += v.n3 * 1.9f * puff * air * v.airGate * std::sqrt (v.env) * airScale;
                 v.lp += k * (x - v.lp) + 1e-20f;
                 const float y = (v.lp + (x - v.lp) * shelf) * (g0 + dg * (float) n);
                 outL[(size_t) n] += y * gl; outR[(size_t) n] += y * gr; send[(size_t) n] += y * sd;

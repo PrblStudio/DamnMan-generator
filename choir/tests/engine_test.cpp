@@ -67,6 +67,11 @@ int main()
         for (size_t i = (size_t) fs; i < (size_t) (fs * 1.4); ++i) e = std::max (e, (double) std::abs (d.L[i] - x[i - (size_t) d.latency]));
         check (e < 1e-3, "lead is exactly latency samples late", e, fs);
 
+        ChoirParams group; group.voices = 32; group.pitch = 0.6f; group.vibrato = 0; group.lead = 0; group.room = 0;
+        const auto c = run (x, fs, group, 512); double mid = 0; int m = 0;
+        for (double t = 0.6; t < 1.4; t += 0.1) { mid += 1200 * std::log2 (pitchOf (c.L, (size_t) (fs * t), fs, 220) / 220); ++m; }
+        check (std::abs (mid / m) < 7, "the group is in tune (cents)", mid / m, fs);
+
         auto bad = x; bad[5000] = std::numeric_limits<float>::quiet_NaN(); bad[6000] = std::numeric_limits<float>::infinity();
         const auto n = run (bad, fs, full, 512); bool fin = true; for (float v : n.L) fin = fin && std::isfinite (v);
         check (fin && rms (n.L, (size_t) fs, (size_t) (fs * 1.4)) > 0.01, "survives NaN and inf", rms (n.L, (size_t) fs, (size_t) (fs * 1.4)), fs);

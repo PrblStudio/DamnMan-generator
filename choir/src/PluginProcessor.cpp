@@ -45,6 +45,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout SardineProcessor::layout()
                                                       AudioParameterFloatAttributes().withLabel ("dB")));
         l.add (std::make_unique<AudioParameterFloat> (ParameterID { "pan" + n, 1 }, name + " Pan", NormalisableRange<float> (-100.0f, 100.0f, 1.0f), pans[i]));
     }
+    // since 0.5.0
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "engine", 1 }, "Engine", StringArray { "AI", "Live" }, 0));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "singertype", 1 }, "AI Voices", StringArray { "Men", "Mixed", "Women" }, 0));
     return l;
 }
 
@@ -78,9 +81,19 @@ ChoirParams SardineProcessor::currentParams() const
             { "level1", "level2", "level3", "level4", "level5" }, { "pan1", "pan2", "pan3", "pan4", "pan5" } };   // built once: no strings on the audio thread
         p.parts[(size_t) i] = { (int) value (ids[0][i]), juce::Decibels::decibelsToGain (value (ids[1][i])), value (ids[2][i]) / 100 };
     }
+    if (useAi()) { p.octaves = 0; p.midi = false; }      // only the live singers can do these
     // bypass still runs through the engine's delay, so the track stays in time with the others
     if (value ("bypass") > 0.5f) { p.choir = 0; p.lead = 1; }
     return p;
+}
+
+AiStudio::Order SardineProcessor::currentOrder() const
+{
+    AiStudio::Order o; const auto p = currentParams();
+    o.mode = (int) p.mode; o.singers = p.voices; o.key = p.key; o.minor = p.minorKey; o.pitch = p.pitch; o.timing = p.timing;
+    for (size_t i = 0; i < o.parts.size(); ++i) o.parts[i] = p.parts[i].singers;
+    o.type = (int) value ("singertype");
+    return o;
 }
 
 void SardineProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
@@ -88,6 +101,8 @@ void SardineProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     engine.prepare (sampleRate);
     engine.clearNotes(); noteBits[0] = noteBits[1] = 0;
     engine.setParams (currentParams());
+    crowd.prepare (sampleRate, engine.latencySamples()); wasAi = useAi();
+    studio.prepare (sampleRate);
     work.setSize (2, std::max (samplesPerBlock, 512));
     outGain.reset (sampleRate, 0.03);
     outGain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (value ("output")));
@@ -110,7 +125,23 @@ void SardineProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     juce::ScopedNoDenormals noDenormals;
     const int total = buffer.getNumSamples(), nIn = getMainBusNumInputChannels(), nOut = getMainBusNumOutputChannels();
     if (work.getNumSamples() == 0 || nIn < 1 || nOut < 1) return;
-    engine.setParams (currentParams());
+    const ChoirParams params = currentParams(); const bool ai = useAi();
+    engine.setParams (params);
+    if (ai != wasAi) { if (ai) crowd.reset(); else engine.reset(); wasAi = ai; }
+
+    bool playing = false, known = false; juce::int64 songPos = 0;
+    if (auto* head = getPlayHead())
+        if (const auto pos = head->getPosition())
+        {
+            playing = pos->getIsPlaying();
+            if (const auto t = pos->getTimeInSamples()) { known = true; songPos = *t; }
+        }
+    if (playing) hostTellsPosition = known;
+    studio.record (buffer.getArrayOfReadPointers(), std::min (nIn, 2), total, playing, known, songPos);
+    const AiStudio::Playing now (studio, (int) params.mode, isNonRealtime());
+    std::array<ChoirEngine::Look, AiMixer::kMaxVoices> look {};
+    if (ai) for (int i = 0; i < AiMixer::kMaxVoices; ++i) look[(size_t) i] = engine.look (i);
+
     outGain.setTargetValue (value ("bypass") > 0.5f ? 1.0f : juce::Decibels::decibelsToGain (value ("output")));
 
     float peak = 0;
@@ -122,7 +153,8 @@ void SardineProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         n = std::min (work.getNumSamples(), total - start);
         if (event != midi.end()) n = std::min (n, (*event).samplePosition - start);
         for (int c = 0; c < 2; ++c) work.copyFrom (c, 0, buffer, std::min (c, nIn - 1), start, n);
-        engine.process (work.getWritePointer (0), work.getWritePointer (1), n);
+        if (ai) crowd.process (work.getWritePointer (0), work.getWritePointer (1), n, now.take, playing && known, songPos + start, params, look);
+        else engine.process (work.getWritePointer (0), work.getWritePointer (1), n);
         outGain.applyGain (work, n);
         if (nOut == 1) { buffer.copyFrom (0, start, work, 0, 0, n); buffer.addFrom (0, start, work, 1, 0, n); buffer.applyGain (0, start, n, 0.5f); }
         else for (int c = 0; c < 2; ++c) buffer.copyFrom (c, start, work, c, 0, n);
@@ -135,11 +167,24 @@ void SardineProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
 
 void SardineProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
-    if (auto xml = apvts.copyState().createXml()) copyXmlToBinary (*xml, dest);
+    auto state = apvts.copyState();
+    state.appendChild (studio.save(), nullptr);
+    if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
 }
 void SardineProcessor::setStateInformation (const void* data, int size)
 {
-    if (auto xml = getXmlFromBinary (data, size)) if (xml->hasTagName (apvts.state.getType())) apvts.replaceState (juce::ValueTree::fromXml (*xml));
+    const auto xml = getXmlFromBinary (data, size);
+    if (xml == nullptr || ! xml->hasTagName (apvts.state.getType())) return;
+    auto state = juce::ValueTree::fromXml (*xml);
+    const auto ai = state.getChildWithName ("AI"); state.removeChild (ai, nullptr);
+    // projects from before the AI singers keep the sound they were saved with
+    if (! state.getChildWithProperty ("id", "engine").isValid())
+    {
+        juce::ValueTree live ("PARAM"); live.setProperty ("id", "engine", nullptr); live.setProperty ("value", 1.0f, nullptr);
+        state.appendChild (live, nullptr);
+    }
+    apvts.replaceState (state);
+    studio.restore (ai);
 }
 
 juce::AudioProcessorEditor* SardineProcessor::createEditor() { return new SardineEditor (*this); }

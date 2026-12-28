@@ -7,8 +7,8 @@ Voice conversion by Seed-VC (https://github.com/Plachtaa/seed-vc, GPL-3.0), down
     python sardine_ai.py --check         loads everything and measures the speed of this computer
 
 job.json: input (wav), out (folder), mode (choir | shout | harmony), singers, parts [5 counts, octave up .. octave down],
-          key (0 = C), minor, pitch, timing (0 .. 1), voices (men | mixed | women), steps, seed
-Writes singer_NN.flac at half level, 44.1 kHz, as long as the input, then result.json. progress.json is updated on the way.
+          key (0 = C), minor, pitch, timing (0 .. 1), voices (men | mixed | women), steps, seed, rate (of the result)
+Writes singer_NN.flac at half level, as long as the input, then result.json. progress.json is updated on the way.
 """
 import json
 import os
@@ -57,8 +57,9 @@ class Progress:
 
 # ---------------------------------------------------------------- audio helpers (numpy only)
 def load(path):
-    import soundfile as sf
     from math import gcd
+
+    import soundfile as sf
     from scipy.signal import resample_poly
     x, fs = sf.read(path, dtype="float32", always_2d=True)
     x = x.mean(1)
@@ -291,7 +292,10 @@ class Singers:
 
 # ---------------------------------------------------------------- one job
 def run(job, progress):
+    from math import gcd
+
     import soundfile as sf
+    from scipy.signal import resample_poly
     x = load(job["input"])
     shout, harmony = job.get("mode") == "shout", job.get("mode") == "harmony"
     parts = phrases(x)
@@ -349,7 +353,7 @@ def run(job, progress):
     s.rest()
     s.voice_box()
 
-    singers = []
+    singers, rate = [], int(job.get("rate", SR))
     for k, (v, part) in enumerate(crew):
         progress("錄音", k, len(crew))
         out = np.zeros(len(x), dtype=np.float32)
@@ -362,9 +366,11 @@ def run(job, progress):
             y[len(y) - m:] *= np.linspace(1, 0, m)
             out[a:a + len(y)] += y.astype(np.float32)
         name = f"singer_{k:02d}.flac"
-        sf.write(os.path.join(job["out"], name), np.clip(out * 0.5, -1, 1), SR, subtype="PCM_24")
+        if rate != SR:
+            out = resample_poly(out, rate // gcd(SR, rate), SR // gcd(SR, rate))
+        sf.write(os.path.join(job["out"], name), np.clip(out * 0.5, -1, 1), rate, subtype="PCM_24")
         singers.append(dict(file=name, voice=v["id"], part=-1 if part is None else part))
-    result = dict(singers=singers, rate=SR, samples=len(x), mode=job.get("mode", "choir"), device=s.device, seconds=round(time.time() - progress.start, 1))
+    result = dict(singers=singers, rate=rate, mode=job.get("mode", "choir"), device=s.device, seconds=round(time.time() - progress.start, 1))
     if s.device == "cuda":
         result["vram_mb"] = round(s.t.cuda.max_memory_allocated() / 2 ** 20)
     with open(os.path.join(job["out"], "result.json"), "w", encoding="utf-8") as f:

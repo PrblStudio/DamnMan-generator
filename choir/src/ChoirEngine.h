@@ -44,6 +44,78 @@ struct ChoirParams
     std::array<HarmonyPart, 5> parts {};   // octave above, fifth above, third above, third below, octave below
 };
 
+/** Small 8-line feedback delay network with input diffusion: a plain, dense hall. */
+struct ChoirReverb
+{
+    std::array<std::vector<float>, 8> line; std::array<int, 8> pos {}; std::array<float, 8> damp {}, fb {};
+    std::array<std::vector<float>, 4> ap; std::array<int, 4> apPos {};
+    std::vector<float> pre; int prePos = 0; double fs = 48000; float dampK = 0.4f, t60 = -1;
+    void prepare (double sr)
+    {
+        fs = sr;
+        static const double ms[8] = { 31.3, 37.1, 41.9, 47.3, 53.9, 59.3, 67.1, 73.7 }, am[4] = { 4.7, 6.1, 9.7, 13.1 };
+        for (size_t i = 0; i < 8; ++i) line[i].assign ((size_t) (sr * ms[i] / 1000) + 1, 0.0f);
+        for (size_t i = 0; i < 4; ++i) ap[i].assign ((size_t) (sr * am[i] / 1000) + 1, 0.0f);
+        pre.assign ((size_t) (sr * 0.018) + 1, 0.0f);
+        dampK = (float) (1.0 - std::exp (-2 * 3.14159265358979323846 * 5200.0 / sr));
+        t60 = -1; clear();
+    }
+    void clear()
+    {
+        for (auto& l : line) std::fill (l.begin(), l.end(), 0.0f);
+        for (auto& a : ap) std::fill (a.begin(), a.end(), 0.0f);
+        std::fill (pre.begin(), pre.end(), 0.0f);
+        pos.fill (0); apPos.fill (0); prePos = 0; damp.fill (0);
+    }
+    void setTime (float t)
+    {
+        if (std::abs (t - t60) < 1e-3f) return;
+        t60 = t; for (size_t i = 0; i < 8; ++i) fb[i] = (float) std::pow (10.0, -3.0 * (double) line[i].size() / fs / t);
+    }
+    void run (float x, float& l, float& r)
+    {
+        std::swap (x, pre[(size_t) prePos]); if (++prePos == (int) pre.size()) prePos = 0;
+        for (size_t i = 0; i < 4; ++i)
+        {
+            float& z = ap[i][(size_t) apPos[i]]; const float o = z - 0.62f * x; z = x + 0.62f * o; x = o;
+            if (++apPos[i] == (int) ap[i].size()) apPos[i] = 0;
+        }
+        float y[8], sum = 0;
+        for (size_t i = 0; i < 8; ++i) { damp[i] += dampK * (line[i][(size_t) pos[i]] - damp[i]) + 1e-20f; y[i] = damp[i]; sum += y[i]; }
+        sum *= 0.25f;
+        for (size_t i = 0; i < 8; ++i)
+        {
+            line[i][(size_t) pos[i]] = (y[i] - sum) * fb[i] + ((i & 2) ? -x : x) * 0.35f;
+            if (++pos[i] == (int) line[i].size()) pos[i] = 0;
+        }
+        l = y[0] - y[2] + y[4] - y[6]; r = y[1] - y[3] + y[5] - y[7];
+    }
+};
+
+/** Many voices can peak well above one voice, so the sum is held under -1 dBFS. The gain moves ahead of the peak, over
+    1.5 ms, so nothing is clipped. Peaks that are already in the untouched lead pass, which keeps bypass exact. */
+struct ChoirLimiter
+{
+    static constexpr float kCeil = 0.891f; static constexpr int kMax = 512;
+    int look = 72, pos = 0; float rel = 0, held = 1; double sum = 0;
+    std::array<float, kMax> dl {}, dr {}, need {}, soft {};
+    void prepare (double sr) { look = std::clamp ((int) std::lround (sr * 0.0015), 8, kMax); rel = 1 - (float) std::exp (-1 / (0.08 * sr)); clear(); }
+    void clear() { dl.fill (0); dr.fill (0); need.fill (1); soft.fill (1); held = 1; sum = look; pos = 0; }
+    void run (float& l, float& r, float lead)
+    {
+        const float pk = std::max (std::abs (l), std::abs (r)), top = std::max (kCeil, lead);
+        const auto p = (size_t) pos;
+        need[p] = pk > top ? top / pk : 1.0f;
+        const float low = *std::min_element (need.begin(), need.begin() + look);
+        held = std::min (low, held + (1 - held) * rel);
+        if (held > 0.99999f) held = std::min (low, 1.0f);
+        sum += (double) held - soft[p]; soft[p] = held;
+        std::swap (l, dl[p]); std::swap (r, dr[p]);
+        if (++pos == look) { pos = 0; sum = 0; for (int i = 0; i < look; ++i) sum += soft[(size_t) i]; }
+        const float g = (float) (sum / look); l *= g; r *= g;
+    }
+};
+
 class ChoirEngine
 {
 public:
@@ -115,12 +187,12 @@ public:
     void setParams (const ChoirParams& p) { prm = p; prm.voices = std::clamp (p.voices, 1, kMaxVoices); }
 
     // for the UI
-    struct Look { bool on; float pan, depth; int part; };    // part: -1 unison, else index into ChoirParams::parts
+    struct Look { bool on; float pan, depth; int part; float level, tilt; };    // part: -1 unison, else index into ChoirParams::parts
     Look look (int v) const
     {
         const auto& s = voice[(size_t) v]; const Role ro = roleOf (v);
         const int o = octaveOf (v);
-        return { ro.level > 0, ro.pan, s.depth, prm.mode == ChoirMode::harmony ? ro.part : o > 0 ? 0 : o < 0 ? 4 : -1 };
+        return { ro.level > 0, ro.pan, s.depth, prm.mode == ChoirMode::harmony ? ro.part : o > 0 ? 0 : o < 0 ? 4 : -1, ro.level, s.tilt };
     }
     float infoMidi = 0; bool infoVoiced = false;
 
@@ -180,78 +252,6 @@ private:
         int degree = -1000; double interval = 0, src = 0; bool fresh = true;     // harmony note; shout read position
         float gate = -1, panNow = 0, slowEnv = 0, rasp = 0, raspTo = 0, raspPos = 0, pres = 0, drv = 0;
         int64_t lastMark = 0; int phrase = -1; bool active = false;
-    };
-
-    /** Small 8-line feedback delay network with input diffusion: a plain, dense hall. */
-    struct Reverb
-    {
-        std::array<std::vector<float>, 8> line; std::array<int, 8> pos {}; std::array<float, 8> damp {}, fb {};
-        std::array<std::vector<float>, 4> ap; std::array<int, 4> apPos {};
-        std::vector<float> pre; int prePos = 0; double fs = 48000; float dampK = 0.4f, t60 = -1;
-        void prepare (double sr)
-        {
-            fs = sr;
-            static const double ms[8] = { 31.3, 37.1, 41.9, 47.3, 53.9, 59.3, 67.1, 73.7 }, am[4] = { 4.7, 6.1, 9.7, 13.1 };
-            for (size_t i = 0; i < 8; ++i) line[i].assign ((size_t) (sr * ms[i] / 1000) + 1, 0.0f);
-            for (size_t i = 0; i < 4; ++i) ap[i].assign ((size_t) (sr * am[i] / 1000) + 1, 0.0f);
-            pre.assign ((size_t) (sr * 0.018) + 1, 0.0f);
-            dampK = (float) (1.0 - std::exp (-2 * kPi * 5200.0 / sr));
-            t60 = -1; clear();
-        }
-        void clear()
-        {
-            for (auto& l : line) std::fill (l.begin(), l.end(), 0.0f);
-            for (auto& a : ap) std::fill (a.begin(), a.end(), 0.0f);
-            std::fill (pre.begin(), pre.end(), 0.0f);
-            pos.fill (0); apPos.fill (0); prePos = 0; damp.fill (0);
-        }
-        void setTime (float t)
-        {
-            if (std::abs (t - t60) < 1e-3f) return;
-            t60 = t; for (size_t i = 0; i < 8; ++i) fb[i] = (float) std::pow (10.0, -3.0 * (double) line[i].size() / fs / t);
-        }
-        void run (float x, float& l, float& r)
-        {
-            std::swap (x, pre[(size_t) prePos]); if (++prePos == (int) pre.size()) prePos = 0;
-            for (size_t i = 0; i < 4; ++i)
-            {
-                float& z = ap[i][(size_t) apPos[i]]; const float o = z - 0.62f * x; z = x + 0.62f * o; x = o;
-                if (++apPos[i] == (int) ap[i].size()) apPos[i] = 0;
-            }
-            float y[8], sum = 0;
-            for (size_t i = 0; i < 8; ++i) { damp[i] += dampK * (line[i][(size_t) pos[i]] - damp[i]) + 1e-20f; y[i] = damp[i]; sum += y[i]; }
-            sum *= 0.25f;
-            for (size_t i = 0; i < 8; ++i)
-            {
-                line[i][(size_t) pos[i]] = (y[i] - sum) * fb[i] + ((i & 2) ? -x : x) * 0.35f;
-                if (++pos[i] == (int) line[i].size()) pos[i] = 0;
-            }
-            l = y[0] - y[2] + y[4] - y[6]; r = y[1] - y[3] + y[5] - y[7];
-        }
-    };
-
-    /** Many voices can peak well above one voice, so the sum is held under -1 dBFS. The gain moves ahead of the peak, over
-        1.5 ms, so nothing is clipped. Peaks that are already in the untouched lead pass, which keeps bypass exact. */
-    struct Limiter
-    {
-        static constexpr float kCeil = 0.891f; static constexpr int kMax = 512;
-        int look = 72, pos = 0; float rel = 0, held = 1; double sum = 0;
-        std::array<float, kMax> dl {}, dr {}, need {}, soft {};
-        void prepare (double sr) { look = std::clamp ((int) std::lround (sr * 0.0015), 8, kMax); rel = 1 - (float) std::exp (-1 / (0.08 * sr)); clear(); }
-        void clear() { dl.fill (0); dr.fill (0); need.fill (1); soft.fill (1); held = 1; sum = look; pos = 0; }
-        void run (float& l, float& r, float lead)
-        {
-            const float pk = std::max (std::abs (l), std::abs (r)), top = std::max (kCeil, lead);
-            const auto p = (size_t) pos;
-            need[p] = pk > top ? top / pk : 1.0f;
-            const float low = *std::min_element (need.begin(), need.begin() + look);
-            held = std::min (low, held + (1 - held) * rel);
-            if (held > 0.99999f) held = std::min (low, 1.0f);
-            sum += (double) held - soft[p]; soft[p] = held;
-            std::swap (l, dl[p]); std::swap (r, dr[p]);
-            if (++pos == look) { pos = 0; sum = 0; for (int i = 0; i < look; ++i) sum += soft[(size_t) i]; }
-            const float g = (float) (sum / look); l *= g; r *= g;
-        }
     };
 
     // ---------------------------------------------------------------- set-up
@@ -765,6 +765,6 @@ private:
     std::vector<float> inL, inR, in, low, dec, frame, cmnd;
     std::array<Frame, kFrames> frames {}; Frame raw[2]; std::array<Mark, kMarks> marks {};
     std::array<float, kWin + 1> window {}; std::array<float, kChunk> outL {}, outR {};
-    std::array<Voice, kMaxVoices> voice; std::array<bool, 128> held {}; std::array<Chord, kChords> chords {}; int64_t nChords = 0; Biquad lp1, lp2; Reverb reverb; Limiter limiter;
+    std::array<Voice, kMaxVoices> voice; std::array<bool, 128> held {}; std::array<Chord, kChords> chords {}; int64_t nChords = 0; Biquad lp1, lp2; ChoirReverb reverb; ChoirLimiter limiter;
     float slowUp = 0, slowDown = 0, raspStep = 0, raspK = 0, presK = 0;
 };

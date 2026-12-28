@@ -173,6 +173,25 @@ void SchoolView::paint (juce::Graphics& g)
         drawFish (g, { b.getCentreX(), b.getHeight() * (harmony ? 0.56f : 0.86f) }, 40.0f, true, kGold.withAlpha (0.25f + 0.75f * lead), singing, 0.08f * (float) std::sin (phase * 6));
 }
 
+// ------------------------------------------------------------------ AI line
+void StudioLine::show (const juce::String& t, float p, bool w)
+{
+    if (t == text && juce::approximatelyEqual (p, progress) && w == warning) return;
+    text = t; progress = p; warning = w; setTooltip (t); repaint();
+}
+void StudioLine::paint (juce::Graphics& g)
+{
+    const auto b = getLocalBounds().toFloat();
+    g.setColour (kDeep.withAlpha (0.6f)); g.fillRoundedRectangle (b, 6.0f);
+    if (progress > 0)
+    {
+        juce::Path clip; clip.addRoundedRectangle (b, 6.0f); juce::Graphics::ScopedSaveState s (g); g.reduceClipRegion (clip);
+        g.setColour (kCoral.withAlpha (0.55f)); g.fillRect (b.withWidth (b.getWidth() * std::min (1.0f, progress)));
+    }
+    g.setColour (warning ? kGold : kFoam); g.setFont (SardineLook::font (15));
+    g.drawFittedText (text, getLocalBounds().reduced (12, 0), juce::Justification::centredLeft, 2, 0.85f);
+}
+
 // ------------------------------------------------------------------ editor
 void SardineEditor::Content::paint (juce::Graphics& g)
 {
@@ -191,7 +210,7 @@ SardineEditor::SardineEditor (SardineProcessor& p) : AudioProcessorEditor (p), p
     setLookAndFeel (&look);
     tips.setLookAndFeel (&look);
     addAndMakeVisible (content);
-    content.addAndMakeVisible (school); school.setBounds (24, 62, 872, 236);
+    content.addAndMakeVisible (school); school.setBounds (24, 60, 872, 178);
 
     for (int i = 0; i < (int) allPresets().size(); ++i)
     {
@@ -228,6 +247,22 @@ SardineEditor::SardineEditor (SardineProcessor& p) : AudioProcessorEditor (p), p
     addChoice (sources, "source", { { "照調性", "照歌曲的調自動配和聲" }, { "MIDI", "聲部唱 MIDI 軌送來的和弦。在 Ableton 把 MIDI 軌的「MIDI To」指到這一軌，再選 Sardine Choir" } },
                [this] (int v) { content.source = v; showMode(); });
     for (int i = 0; i < 2; ++i) sources.buttons[i]->setBounds (556 + i * 68, 316, 64, 34);
+    addChoice (types, "singertype", { { "男聲", "找男生來唱" }, { "混合", "大約兩男配一女" }, { "女聲", "找女生來唱。原聲很低時，齊唱會高八度" } });
+    addChoice (engines, "engine", { { "AI 真人", "先收音再生成，每個人都是不同的嗓音，最像真的" }, { "即時", "掛上就有聲音，不用等，但比較像特效" } },
+               [this] (int v) { content.ai = v == 0; showMode(); });
+    for (int i = 0; i < 2; ++i) engines.buttons[i]->setBounds (24 + i * 84, 248, i == 0 ? 80 : 60, 44);
+    content.addAndMakeVisible (record); record.setBounds (184, 248, 110, 44);
+    record.setTooltip (zh ("按下後播放歌曲，停止播放就收好了。只要播要變成一群人的段落"));
+    record.onClick = [this]
+    {
+        auto& s = proc.studio; using Rec = AiStudio::Rec;
+        if (s.recState() == Rec::armed || s.recState() == Rec::recording) s.stopRecording(); else s.arm();
+        showStudio();
+    };
+    content.addAndMakeVisible (make); make.setBounds (300, 248, 110, 44);
+    make.setTooltip (zh ("把收到的聲音交給 AI，照現在的人數和設定唱一次。在你自己的電腦上算，不會上傳"));
+    make.onClick = [this] { if (proc.studio.working()) proc.studio.cancel(); else proc.studio.generate (proc.currentOrder()); showStudio(); };
+    content.addAndMakeVisible (line); line.setBounds (420, 248, 476, 44);
     chord.setFont (SardineLook::font (14)); content.addChildComponent (chord); chord.setBounds (696, 316, 200, 34);
 
     key.addItemList ({ "C", "C#/Db", "D", "D#/Eb", "E", "F", "F#/Gb", "G", "G#/Ab", "A", "A#/Bb", "B" }, 1);
@@ -307,23 +342,56 @@ void SardineEditor::place (const juce::String& id, juce::Rectangle<int> area, fl
 
 void SardineEditor::timerCallback()
 {
+    if (content.ai) showStudio();
     if (! chord.isVisible()) return;
     juce::StringArray notes;
     for (int n = 0; n < 128; ++n) if ((proc.noteBits[n >> 6].load() >> (n & 63)) & 1) notes.add (juce::MidiMessage::getMidiNoteName (n, true, true, 3));   // Ableton calls note 60 C3
     chord.setText (notes.isEmpty() ? zh ("等待 MIDI 和弦") : notes.joinIntoString (" "), juce::dontSendNotification);
 }
 
+void SardineEditor::showStudio()
+{
+    auto& s = proc.studio; using Rec = AiStudio::Rec;
+    const auto rec = s.recState(); const bool listening = rec == Rec::armed || rec == Rec::recording, busy = s.working();
+    const int mode = content.mode;
+    record.setButtonText (zh (rec == Rec::armed ? "取消" : rec == Rec::recording ? "停止收音" : rec == Rec::ready ? "重新收音" : "收音"));
+    record.setToggleState (listening, juce::dontSendNotification); record.setEnabled (! busy);
+    make.setButtonText (zh (busy ? "取消" : "生成")); make.setEnabled (busy || rec == Rec::ready);
+    record.setAlpha (record.isEnabled() ? 1.0f : 0.4f); make.setAlpha (make.isEnabled() ? 1.0f : 0.4f);
+
+    juce::String t; bool warning = false; const auto sec = juce::String (juce::roundToInt (s.recSeconds())) + zh (" 秒");
+    if (busy)
+    {
+        t = s.stage == zh ("唱歌") ? zh ("AI 正在唱") : s.stage;
+        if (s.secondsLeft >= 0) t << zh ("，大約還要 ") << (s.secondsLeft < 90 ? juce::String (juce::roundToInt (s.secondsLeft / 5) * 5 + 5) + zh (" 秒") : juce::String (juce::roundToInt (s.secondsLeft / 60)) + zh (" 分鐘"));
+        t << zh ("。可以先做別的事");
+    }
+    else if (rec == Rec::armed)                       t = zh ("現在播放歌曲。停止播放就收好了");
+    else if (rec == Rec::recording)                   t = zh ("收音中 ") + sec;
+    else if (! s.installed())                         { t = zh ("AI 還沒安裝。請執行 Install-AI.bat，或先用「即時」"); warning = true; }
+    else if (s.error.isNotEmpty())                    { t = s.error; warning = true; }
+    else if (rec == Rec::empty)                       t = zh (proc.hostTellsPosition ? "按「收音」，再播放要變成一群人的段落" : "錄音軟體沒有提供歌曲位置，AI 沒辦法對準");
+    else if (! s.hasTake (mode))                      t = zh ("收到 ") + sec + zh ("。選好人數，再按「生成」");
+    else if (! s.takeOrder (mode).covers (proc.currentOrder())) { t = zh ("設定改過了，按「生成」才會套用"); warning = true; }
+    else                                              t = zh ("完成，播放就能聽到。寬度、空間和音量可以隨時調");
+    line.show (t, busy ? s.progress : 0.0f, warning);
+}
+
 void SardineEditor::showMode()
 {
     // the values come from the callbacks: the parameter tree may not have caught up yet at this point
     const int mode = content.mode;
-    const bool midi = mode == 2 && content.source == 1;
+    const bool ai = content.ai, midi = mode == 2 && content.source == 1 && ! ai;
+    record.setVisible (ai); make.setVisible (ai); line.setVisible (true);
+    if (ai) showStudio(); else line.show (zh ("即時模式：掛上就有聲音，用移調做出來的，沒有 AI 自然"), 0, false);
+    line.setBounds (ai ? 420 : 184, 248, ai ? 476 : 712, 44);
+    for (int i = 0; i < types.buttons.size(); ++i) { types.buttons[i]->setVisible (ai); types.buttons[i]->setBounds (mode == 2 ? 556 + i * 46 : 214 + i * 100, mode == 2 ? 316 : 500, mode == 2 ? 44 : 94, mode == 2 ? 34 : 40); }
     content.midi = midi;
     for (auto* k : knobs) { k->name.setVisible (false); k->slider.setVisible (false); }
     for (int i = 0; i < presets.size(); ++i) presets[i]->setVisible (allPresets()[(size_t) i].mode == (midi ? 3 : mode));
-    for (auto* b : octaves.buttons) b->setVisible (mode == 0);
+    for (auto* b : octaves.buttons) b->setVisible (mode == 0 && ! ai);
     for (auto* b : scales.buttons) b->setVisible (mode == 2 && ! midi);
-    for (auto* b : sources.buttons) b->setVisible (mode == 2);
+    for (auto* b : sources.buttons) b->setVisible (mode == 2 && ! ai);
     key.setVisible (mode == 2 && ! midi); chord.setVisible (midi); timerCallback();
 
     if (mode == 2)
@@ -332,6 +400,13 @@ void SardineEditor::showMode()
         {
             const juce::String n (i + 1); const int x = 28 + 104 * i;
             place ("singers" + n, { x, 344, 90, 92 }, 13); place ("level" + n, { x, 437, 90, 92 }, 13); place ("pan" + n, { x, 530, 90, 92 }, 13);
+        }
+        if (ai)
+        {
+            const std::pair<const char*, const char*> few[] = { { "pitch", "音準差異" }, { "timing", "進拍差異" }, { "width", "寬度" }, { "room", "空間" }, { "lead", "主唱" }, { "output", "總音量" } };
+            for (int i = 0; i < 6; ++i) place (few[i].first, { 556 + (i % 3) * 114, 364 + (i / 3) * 130, 110, 118 }, 14, few[i].second);
+            content.repaint();
+            return;
         }
         const std::pair<const char*, const char*> shared[] = { { "character", "嗓音差異" }, { "pitch", "音準差異" }, { "timing", "進拍差異" }, { "vibrato", "抖音" },
                                                                { "width", "寬度" }, { "room", "空間" }, { "lead", "主唱" }, { "output", "總音量" } };
@@ -344,12 +419,20 @@ void SardineEditor::showMode()
     place ("voices", { 24, y0, 170, 260 }, 20);
     const bool shout = mode == 1;
     auto at = [&] (int col, int row) { return juce::Rectangle<int> (210 + col * kw, row == 0 ? y0 : y1, kw, h); };
+    place ("lead", { 700, y0, kw, h }, 14, shout ? "原聲" : "主唱"); place ("output", { 700 + kw, y0, kw, h });
+    if (ai)
+    {
+        place ("timing", at (0, 0), 14, shout ? "鬆散度" : "進拍差異", shout ? "轉小是整齊的口號，轉大是各喊各的觀眾。改了要重新生成" : "每個人早進或晚進多少。改了要重新生成");
+        if (! shout) place ("pitch", at (1, 0), 14, "音準差異", "每個人的音準差多少。改了要重新生成");
+        place ("width", at (shout ? 1 : 2, 0)); place ("room", at (shout ? 2 : 3, 0), 14, shout ? "房間大小" : "空間");
+        content.repaint();
+        return;
+    }
     place ("character", at (0, 0), 14, shout ? "粗細差異" : "嗓音差異", shout ? "有人聲音粗、有人聲音細，差多少" : "每個人嗓音粗細和明暗差多少。越高越像不同的人，太高會不自然");
     place ("timing", at (2, 0), 14, shout ? "鬆散度" : "進拍差異", shout ? "轉小是整齊的口號，轉大是各喊各的觀眾" : "每個人早進或晚進多少");
     if (shout) place ("grit", at (1, 0));
     else { place ("pitch", at (1, 0)); place ("vibrato", at (3, 0)); place ("consonants", at (0, 1)); }
     place ("width", at (shout ? 0 : 1, 1)); place ("room", at (shout ? 1 : 2, 1), 14, shout ? "房間大小" : "空間");
-    place ("lead", { 700, y0, kw, h }, 14, shout ? "原聲" : "主唱"); place ("output", { 700 + kw, y0, kw, h });
     content.repaint();
 }
 

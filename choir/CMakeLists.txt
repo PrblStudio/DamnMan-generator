@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # A separate product from DamnMan Generator: configure this folder on its own (cmake -S choir -B build-choir).
 cmake_minimum_required(VERSION 3.22)
-project(SardineChoir VERSION 0.4.1 LANGUAGES C CXX)
+project(SardineChoir VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,7 +16,9 @@ endif()
 
 add_executable(choir_engine_test tests/engine_test.cpp)
 add_executable(choir_render tests/render.cpp)
+add_executable(choir_mixer_test tests/mixer_test.cpp)
 enable_testing()
+add_test(NAME ai_mixer COMMAND choir_mixer_test)
 foreach(rate 44100 48000 96000 192000)
   add_test(NAME engine_${rate} COMMAND choir_engine_test ${rate})
 endforeach()
@@ -52,7 +54,7 @@ juce_add_plugin(SardineChoir
   AU_MAIN_TYPE kAudioUnitType_Effect
   COPY_PLUGIN_AFTER_BUILD FALSE)
 
-target_sources(SardineChoir PRIVATE src/PluginProcessor.cpp src/PluginEditor.cpp)
+target_sources(SardineChoir PRIVATE src/PluginProcessor.cpp src/AiStudio.cpp src/PluginEditor.cpp)
 target_compile_definitions(SardineChoir PUBLIC
   JUCE_WEB_BROWSER=0
   JUCE_USE_CURL=0

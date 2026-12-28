@@ -47,6 +47,9 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item -Recurse "build\SardineChoir_artefacts\Release\VST3\Sardine Choir.vst3" $out
           Copy-Item choir\packaging\windows\Install-Windows.bat $out
+          Copy-Item choir\packaging\windows\Install-AI.bat, choir\packaging\windows\Install-AI.ps1 $out
+          Copy-Item -Recurse choir\ai $out
+          Remove-Item -Recurse "$out\ai\tools"
           Copy-Item choir\README.md, LICENSE $out
 
       - uses: actions/upload-artifact@v4

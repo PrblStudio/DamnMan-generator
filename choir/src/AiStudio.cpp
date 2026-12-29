@@ -8,7 +8,8 @@ namespace
     juce::String zh (const char* s) { return juce::String::fromUTF8 (s); }
     const char* const kModes[] = { "choir", "shout", "harmony" };
     const char* const kTypes[] = { "men", "mixed", "women" };
-    juce::File library() { return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Sardine Choir"); }
+    // Not in Documents: Windows' controlled folder access lets the host write there, but not the AI program.
+    juce::File library() { return AiStudio::home().getChildFile ("recordings"); }
     juce::File python()
     {
        #if JUCE_WINDOWS
@@ -142,7 +143,7 @@ void AiStudio::finishRecording()
             }
     }
     tape = {};
-    if (! ok) { rec = Rec::empty; error = zh ("沒辦法寫入「文件」裡的 Sardine Choir 資料夾"); return; }
+    if (! ok) { rec = Rec::empty; error = zh ("沒辦法寫入檔案：") + library().getFullPathName(); return; }
     recording = file; start = recStart; rate = fs; samples = n;
     for (int m = 0; m < 3; ++m) { slots[(size_t) m].folder = juce::File(); setTake (m, nullptr); }     // they belong to the old recording
 }
@@ -153,8 +154,9 @@ void AiStudio::generate (const Order& order)
     if (working() || rec != Rec::ready || ! recording.existsAsFile()) return;
     error.clear();
     if (! installed()) { error = zh ("AI 還沒安裝。請執行 Install-AI.bat"); return; }
-    jobFolder = recording.getSiblingFile (juce::String (kModes[order.mode]) + juce::Time::getCurrentTime().formatted (" %H-%M-%S")).getNonexistentSibling();
-    if (! jobFolder.createDirectory()) { error = zh ("沒辦法寫入「文件」裡的 Sardine Choir 資料夾"); return; }
+    // by the recording's name, not next to it: 0.5.0 kept recordings in Documents
+    jobFolder = library().getChildFile (recording.getParentDirectory().getFileName()).getChildFile (juce::String (kModes[order.mode]) + juce::Time::getCurrentTime().formatted (" %H-%M-%S")).getNonexistentSibling();
+    if (! jobFolder.createDirectory()) { error = zh ("沒辦法寫入檔案：") + library().getFullPathName(); return; }
     auto v = order.toVar(); auto* o = v.getDynamicObject();
     o->setProperty ("input", recording.getFullPathName()); o->setProperty ("out", jobFolder.getFullPathName()); o->setProperty ("rate", juce::roundToInt (rate));
     o->setProperty ("seed", juce::Random::getSystemRandom().nextInt (9999) + 1);
@@ -205,7 +207,11 @@ void AiStudio::timerCallback()
     if (! job->isRunning())      // gone without a word: give the last file a moment to appear
     {
         if (quietSince == 0) quietSince = juce::Time::getMillisecondCounter();
-        else if (juce::Time::getMillisecondCounter() - quietSince > 2000) { job.reset(); progress = 0; error = zh ("AI 程式意外停止。請再試一次"); }
+        else if (juce::Time::getMillisecondCounter() - quietSince > 2000) 
+        {
+            const auto code = job->getExitCode(); job.reset(); progress = 0;
+            error = code == 3 ? zh ("AI 沒辦法寫入檔案，可能被 Windows 安全性擋下") : zh ("AI 程式意外停止（代碼 ") + juce::String (code) + zh ("）。請再試一次");
+        }
     }
 }
 

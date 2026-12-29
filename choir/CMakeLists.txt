@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # A separate product from DamnMan Generator: configure this folder on its own (cmake -S choir -B build-choir).
 cmake_minimum_required(VERSION 3.22)
-project(SardineChoir VERSION 0.5.0 LANGUAGES C CXX)
+project(SardineChoir VERSION 0.5.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

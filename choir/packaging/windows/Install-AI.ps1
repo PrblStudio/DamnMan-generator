@@ -1,5 +1,5 @@
 ﻿# Sardine Choir: installs the AI part for the current Windows user. No administrator rights needed.
-# Everything goes to %LOCALAPPDATA%\SardineChoir. Delete that folder to remove it. Running this again repairs or updates it.
+# Everything goes to %LOCALAPPDATA%\SardineChoir. Delete that folder to remove it (the recordings and takes are in it too). Running this again repairs or updates it.
 param([switch]$NoCheck)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -7,6 +7,9 @@ $ProgressPreference = 'SilentlyContinue'
 $base = Join-Path $env:LOCALAPPDATA 'SardineChoir'
 $hf = 'https://huggingface.co'
 $seedCommit = '51383efd921027683c89e5348211d93ff12ac2a8'
+# newer curl also retries when the server hangs up
+$curlArgs = @('-fSL', '--retry', '5')
+if ((& curl.exe --help all) -match '--retry-all-errors') { $curlArgs += '--retry-all-errors' }
 $ai = @("$PSScriptRoot\ai", "$PSScriptRoot\..\..\ai") | Where-Object { Test-Path "$_\sardine_ai.py" } | Select-Object -First 1      # the zip, or the source tree
 if (-not $ai) { Write-Host '[錯誤] 找不到 ai 資料夾。請先把 zip 完整解壓縮。' -ForegroundColor Red; exit 1 }
 
@@ -20,7 +23,7 @@ function Get-Model($url, $target, $sha) {
     if ((Test-Path $path) -and (Get-FileHash $path -Algorithm SHA256).Hash -eq $sha) { Write-Host "  已有 $target"; return }
     New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
     Write-Host "  下載 $target"
-    Invoke-Tool "下載 $target" 'curl.exe' @('-fSL', '--retry', '5', '--no-progress-meter', '-C', '-', '-o', "$path.part", $url)
+    Invoke-Tool "下載 $target" 'curl.exe' ($curlArgs + @('--no-progress-meter', '-C', '-', '-o', "$path.part", $url))
     if ((Get-FileHash "$path.part" -Algorithm SHA256).Hash -ne $sha) { Remove-Item "$path.part"; Stop-Install "$target 的內容不對，已刪掉。請再執行一次。" }
     Move-Item -Force "$path.part" $path
 }
@@ -54,7 +57,7 @@ Invoke-Tool '安裝套件' $py @('-m', 'pip', 'install', '--disable-pip-version-
 Write-Host '3/5 下載換聲程式 Seed-VC'
 if (-not (Test-Path "$base\seed-vc\$seedCommit.txt")) {
     $zip = "$base\seed-vc.zip"
-    Invoke-Tool '下載 Seed-VC' 'curl.exe' @('-fSL', '--retry', '5', '--no-progress-meter', '-o', $zip, "https://github.com/Plachtaa/seed-vc/archive/$seedCommit.zip")
+    Invoke-Tool '下載 Seed-VC' 'curl.exe' ($curlArgs + @('--no-progress-meter', '-o', $zip, "https://github.com/Plachtaa/seed-vc/archive/$seedCommit.zip"))
     if (Test-Path "$base\seed-vc") { Remove-Item -Recurse -Force "$base\seed-vc" }
     Expand-Archive -Force $zip "$base\unzip"
     Move-Item "$base\unzip\seed-vc-$seedCommit" "$base\seed-vc"

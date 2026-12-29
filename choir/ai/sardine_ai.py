@@ -389,7 +389,14 @@ def main():
     else:
         with open(sys.argv[1], encoding="utf-8-sig") as f:
             job = json.load(f)
+    try:      # nothing can be reported through files if they cannot be written: the exit code tells the plug-in
         os.makedirs(job["out"], exist_ok=True)
+        with open(os.path.join(job["out"], "log.txt"), "w", encoding="utf-8"):
+            pass
+    except OSError as e:
+        if sys.stderr is not None:
+            print(e, file=sys.stderr)
+        sys.exit(3)
     if sys.stdout is None or sys.stderr is None:      # started without a console by the plug-in
         sys.stdout = sys.stderr = open(os.path.join(job["out"], "log.txt"), "w", encoding="utf-8", buffering=1)
     progress = Progress(job["out"])

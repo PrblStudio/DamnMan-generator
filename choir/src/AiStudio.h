@@ -5,7 +5,7 @@
 #include "AiMixer.h"
 
 /** One recording and up to one finished group per mode (unison, shout, harmony).
-    Files live in Documents/Sardine Choir, so a saved project finds them again. */
+    Files live in home()/recordings, so a saved project finds them again. */
 class AiStudio : private juce::Timer, private juce::Thread
 {
 public:
